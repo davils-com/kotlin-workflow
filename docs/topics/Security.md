@@ -93,18 +93,27 @@ signature. In CI no such build exists. If the rule held there, a remote that ser
 script dependencies of a settings script, detached configurations, a build without Kreate's
 settings plugin.
 
-So the setup of every job removes the rule by its exact text before Gradle can run, and fails the
-job when `-local-SNAPSHOT` or the group of the rule is still in the file: a variant would survive
-the removal, so it is refused instead of trusted. The step has no switch, and the configuration
-cannot turn it off. Every `com.davils` artifact of a CI build is therefore verified by its
-signature, whatever the repository's copy admits on a developer's machine. See
+So the setup of every job removes the rule by its exact text before Gradle can run, and then
+refuses any `<trust>` entry it cannot prove keeps every local build out, evaluated like Gradle
+evaluates it: a variant would survive the removal, so it is refused instead of trusted. It
+refuses files that are not UTF-8 or declare a DOCTYPE, and a `gradle.properties` that switches
+dependency verification off; the plan refuses the same in the configuration's arguments and
+variables. The step has no switch, and the configuration cannot turn it off. See
 [The trust rule for local builds](Workflows.md#the-trust-rule-for-local-builds).
+
+This is what kotlin-workflow guarantees: no trust entry that admits a local build reaches a CI
+build, and no configuration of these workflows turns dependency verification off. That every other
+`com.davils` artifact is verified by its signature is the policy Kreate enforces for the builds
+that adopt it, through the verification metadata the project commits; it is not something these
+workflows check. A project that deletes its verification metadata, or never had any, builds
+without dependency verification, and these workflows accept that.
 
 The one job that rewrites the file, the regeneration of the checksums for Dependabot, puts the
 committed file back right before Gradle writes the metadata, so that the rule is not deleted from
-the repository. That invocation accepts whatever it resolves anyway, holds no secret and may not
-write; what it produces is a patch of lock files and verification metadata, and the pipeline of
-the repaired commit removes the rule again and verifies.
+the repository. It puts back only the files the setup changed, and fails when one of them changed
+since in a way Gradle does not write anew. That invocation accepts whatever it resolves anyway,
+holds no secret and may not write; what it produces is a patch of lock files and verification
+metadata, and the pipeline of the repaired commit removes the rule again and verifies.
 
 ## How the workflows are written
 

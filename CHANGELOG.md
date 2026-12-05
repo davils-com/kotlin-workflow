@@ -13,13 +13,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   libraries locally as unsigned `X.Y.Z-local-SNAPSHOT` versions, which a project admits with one
   trust rule in `gradle/verification-metadata.xml`. CI honoured that rule as well, so a remote that
   served an unsigned `-local-SNAPSHOT` would have been trusted on the paths Kreate cannot exclude.
-  Before anything in a job can run Gradle, the setup now removes the rule by its exact text from
-  every `gradle/verification-metadata.xml` of the checkout and fails the job when `-local-SNAPSHOT`
-  or the group of the rule is still in the file, which a variant of the rule or stray local text
-  would be. The step has no switch. The Dependency graph job, which runs Gradle without the setup,
-  removes the rule through the new action `actions/local-trust`, and the regeneration of the
-  checksums for Dependabot puts the committed file back before Gradle writes the metadata, so the
-  patch it commits keeps the rule.
+  As its first step, before the project's environment and before anything could run Gradle, the
+  setup now removes the rule by its exact text from every `gradle/verification-metadata.xml` of the
+  checkout, found in any letter case. It then reads each file as Gradle does and fails the job
+  when a `<trust>` entry is not provably closed to every local build: a variant of the rule,
+  whether written with character references, in other letter case or as an equivalent pattern,
+  as well as a pattern in syntax Java and Python read differently. It also refuses a file that is
+  not UTF-8 or declares a DOCTYPE, and a `gradle.properties` that switches dependency verification
+  off. The step has no switch and needs Python 3.8 or newer. The Dependency graph job and the
+  preflight of a release remove the rule through the new action `actions/local-trust`, and the
+  regeneration of the checksums for Dependabot puts back exactly the files the setup changed
+  before Gradle writes the metadata, so the patch it commits keeps the rule.
+- **The plan refuses a configuration that switches dependency verification off.** An argument or
+  variable that sets `--dependency-verification`, `-F` or `org.gradle.dependency.verification` to
+  anything but strict, or asks for `--write-verification-metadata` or `-M`, fails the plan.
 
 ## 1.2.0 - 2026-12-05
 

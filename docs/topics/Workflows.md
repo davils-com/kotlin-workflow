@@ -89,19 +89,45 @@ on a developer's machine, and a project admits them with one trust rule in
 <trust group="^com[.]davils($|([.].*))" version=".*-local-SNAPSHOT" regex="true" reason="Builds installed by kreateLocalPublish are unsigned and exist on this machine only. Every other com.davils artifact is verified by its signature."/>
 ```
 
-No CI build honours it. Before anything in a job can run Gradle, the setup removes the rule from
-every `gradle/verification-metadata.xml` of the checkout, the one of `working-directory` and of
-`dependencies.verification.file` included, by its exact text, and drops the line it stood on.
-The job then fails when the file still contains `-local-SNAPSHOT` in any letter case, or the group
-`^com[.]davils($|([.].*))` of the rule: either is a variant of the rule or local text that slipped
-into a commit. The message names the file and the line. The step has no switch.
+No CI build honours it. The setup of every job removes it first, before it exports the project's
+environment and before anything could run Gradle. The step has no switch. It works on every
+`gradle/verification-metadata.xml` of the checkout, in any letter case, the files of
+`working-directory` and of `dependencies.verification.file` included:
+
+1. It refuses a file that is not UTF-8: one with a NUL byte, a UTF-16 or UTF-32 byte order mark,
+   an `encoding` other than UTF-8, or bytes that do not decode.
+2. It removes the rule by its exact text and drops the line it stood on, and keeps a copy of
+   every file it changed under `RUNNER_TEMP`.
+3. It reads the file the way Gradle does, as XML without namespaces, and refuses a DOCTYPE. Each
+   `<trust>` entry is then evaluated like Gradle evaluates it: `group`, `name`, `version` and
+   `file`, an absent attribute matching anything, `regex` read like `Boolean.parseBoolean`, a
+   pattern matching the whole value. An entry passes only when one of its attributes provably
+   keeps every local build out: a group outside `com.davils`, a version without `-local-`, or a
+   file without it or of a `-javadoc.jar` or `-sources.jar` only an IDE fetches. Only a small part
+   of the regular expression syntax counts as proof, the part Java and Python read alike: literal
+   characters, flat character classes, groups, lookarounds, quantifiers and alternatives.
+   Anything else, such as `\Q`, `\p{..}`, inline flags or class intersections, proves nothing. An
+   entry that relies on it fails, as does one that matches the local build
+   `com.davils:lib:1.0.0-local-SNAPSHOT`. So the exact rule's variants fail as well, whether written
+   with character references, in other letter case or as an equivalent pattern.
+4. It refuses `org.gradle.dependency.verification` set to anything but `strict` in the
+   `gradle.properties` of a build.
+
+The message names the file, the line and the entry. The step needs Python 3.8 or newer, and takes
+`python3`, `python` or `py`, whichever is one. The plan refuses a configuration that would switch
+dependency verification off, to lenient or to writing the metadata: `--dependency-verification`
+or `-F` other than `--dependency-verification=strict`, `--write-verification-metadata` or `-M`,
+and `org.gradle.dependency.verification` in any argument or variable.
 
 The file stays modified in the working tree of the job and is never committed. Nothing in CI
-reads it but Gradle: no step compares the working tree with the commit, the caches are keyed by
-the commit and the job, not by the file, the verdict fingerprint covers the configuration, not
-the file, and both builds of the reproducible build see the same file. The Dependency graph job
-of `security.yml` runs Gradle without the setup and removes the rule with
-`actions/local-trust` itself.
+reads it but Gradle: no step of these workflows compares the working tree with the commit, the
+caches are keyed by the commit and the job, not by the file, the verdict fingerprint covers the
+configuration, not the file, and both builds of the reproducible build see the same file. One task
+of Kreate does look at the working tree: `kreateWorkspaceAffected` counts the modified file as a
+change, so it marks more projects affected, never fewer, and these workflows do not run it. The
+Dependency graph job of `security.yml` runs Gradle without the setup and removes the rule with
+`actions/local-trust` itself, as does the preflight of a release, whose setup runs only when Gradle
+lists the publications.
 
 ## dependencies.yml
 
@@ -109,12 +135,14 @@ Regenerates the lock files and the checksums of a pull request of Dependabot and
 it. See [Dependency updates](Dependency-Updates.md).
 
 The lock invocations run without the trust rule for local builds, like every CI build. Right before
-`--write-verification-metadata`, and before the patch is taken in any case, the job puts the
-committed `gradle/verification-metadata.xml` back: Gradle keeps the rule when it rewrites the file
-from it, while from the file without the rule the patch would delete it from the repository.
-While Gradle writes verification metadata it accepts whatever it resolves, so the rule changes
-nothing about that invocation; the pipeline of the repaired commit removes the rule again and
-verifies every dependency.
+`--write-verification-metadata`, and before the patch is taken in any case, the job puts back
+exactly the files the setup removed the rule from, from the copies it kept: Gradle keeps the rule
+when it rewrites the file from the committed one, while from the file without the rule the patch
+would delete it from the repository. A file that changed since the setup is put back only when
+Gradle is about to write it anew; any other change fails the job, because putting the file back
+would lose it and keeping it would delete the rule. While Gradle writes verification metadata it
+accepts whatever it resolves, so the rule changes nothing about that invocation; the pipeline of
+the repaired commit removes the rule again and verifies every dependency.
 
 Permissions: `contents: write`, `actions: write`, `pull-requests: read`. No secrets.
 
