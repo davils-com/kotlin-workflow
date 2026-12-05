@@ -83,6 +83,29 @@ gh attestation verify library-1.4.0.jar --repo OWNER/PROJECT --signer-repo davil
 The attestation is signed by the workflow that ran the build. That is this repository, so
 `--signer-repo` names it.
 
+## Why CI never trusts a local build
+
+Kreate's local development mode publishes unsigned builds with the version
+`X.Y.Z-local-SNAPSHOT` into a repository on the developer's machine, and a project commits one
+trust rule into `gradle/verification-metadata.xml` so that Gradle accepts them there without a
+signature. In CI no such build exists. If the rule held there, a remote that served an unsigned
+`-local-SNAPSHOT` would be trusted on every path Kreate cannot keep such versions from: the build
+script dependencies of a settings script, detached configurations, a build without Kreate's
+settings plugin.
+
+So the setup of every job removes the rule by its exact text before Gradle can run, and fails the
+job when `-local-SNAPSHOT` or the group of the rule is still in the file: a variant would survive
+the removal, so it is refused instead of trusted. The step has no switch, and the configuration
+cannot turn it off. Every `com.davils` artifact of a CI build is therefore verified by its
+signature, whatever the repository's copy admits on a developer's machine. See
+[The trust rule for local builds](Workflows.md#the-trust-rule-for-local-builds).
+
+The one job that rewrites the file, the regeneration of the checksums for Dependabot, puts the
+committed file back right before Gradle writes the metadata, so that the rule is not deleted from
+the repository. That invocation accepts whatever it resolves anyway, holds no secret and may not
+write; what it produces is a patch of lock files and verification metadata, and the pipeline of
+the repaired commit removes the rule again and verifies.
+
 ## How the workflows are written
 
 - `permissions: {}` at the top of every workflow, and per job only what it needs.

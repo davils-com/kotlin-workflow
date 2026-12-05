@@ -79,10 +79,42 @@ Inputs: `config-file`, `config`, `stages`, `dry-run`. Secrets, all optional: `MA
 Permissions: `contents: write`, `actions: write`, `security-events: write`, `id-token: write`,
 `attestations: write`, `pages: write`, `pull-requests: read`.
 
+### The trust rule for local builds
+
+Kreate's local development mode installs unsigned builds with the version `X.Y.Z-local-SNAPSHOT`
+on a developer's machine, and a project admits them with one trust rule in
+`gradle/verification-metadata.xml`:
+
+```xml
+<trust group="^com[.]davils($|([.].*))" version=".*-local-SNAPSHOT" regex="true" reason="Builds installed by kreateLocalPublish are unsigned and exist on this machine only. Every other com.davils artifact is verified by its signature."/>
+```
+
+No CI build honours it. Before anything in a job can run Gradle, the setup removes the rule from
+every `gradle/verification-metadata.xml` of the checkout, the one of `working-directory` and of
+`dependencies.verification.file` included, by its exact text, and drops the line it stood on.
+The job then fails when the file still contains `-local-SNAPSHOT` in any letter case, or the group
+`^com[.]davils($|([.].*))` of the rule: either is a variant of the rule or local text that slipped
+into a commit. The message names the file and the line. The step has no switch.
+
+The file stays modified in the working tree of the job and is never committed. Nothing in CI
+reads it but Gradle: no step compares the working tree with the commit, the caches are keyed by
+the commit and the job, not by the file, the verdict fingerprint covers the configuration, not
+the file, and both builds of the reproducible build see the same file. The Dependency graph job
+of `security.yml` runs Gradle without the setup and removes the rule with
+`actions/local-trust` itself.
+
 ## dependencies.yml
 
 Regenerates the lock files and the checksums of a pull request of Dependabot and commits them to
 it. See [Dependency updates](Dependency-Updates.md).
+
+The lock invocations run without the trust rule for local builds, like every CI build. Right before
+`--write-verification-metadata`, and before the patch is taken in any case, the job puts the
+committed `gradle/verification-metadata.xml` back: Gradle keeps the rule when it rewrites the file
+from it, while from the file without the rule the patch would delete it from the repository.
+While Gradle writes verification metadata it accepts whatever it resolves, so the rule changes
+nothing about that invocation; the pipeline of the repaired commit removes the rule again and
+verifies every dependency.
 
 Permissions: `contents: write`, `actions: write`, `pull-requests: read`. No secrets.
 
@@ -92,8 +124,8 @@ One job per runner of the matrix:
 
 1. checks out with the configured depth, `0` by default, because Kreate's semantic version check
    and its changelog read tags and history,
-2. sets up the JDK, Gradle and the tools of `tools`, and refuses a runner that holds local
-   Kreate publications,
+2. removes the [trust rule for local builds](#the-trust-rule-for-local-builds), sets up the JDK,
+   Gradle and the tools of `tools`, and refuses a runner that holds local Kreate publications,
 3. runs `check.tasks` in one Gradle invocation, with `check.primary-tasks` added on the primary
    leg, then each list of `check.invocations` as an invocation of its own. On Windows Gradle is
    started from PowerShell, so the build sees the environment of Windows itself: Git Bash renames

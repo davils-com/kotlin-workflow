@@ -5,6 +5,22 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.2.1 - 2026-12-05
+
+### Security
+
+- **CI never trusts a local build of Kreate.** Kreate 5.7.0 lets a developer build Davils
+  libraries locally as unsigned `X.Y.Z-local-SNAPSHOT` versions, which a project admits with one
+  trust rule in `gradle/verification-metadata.xml`. CI honoured that rule as well, so a remote that
+  served an unsigned `-local-SNAPSHOT` would have been trusted on the paths Kreate cannot exclude.
+  Before anything in a job can run Gradle, the setup now removes the rule by its exact text from
+  every `gradle/verification-metadata.xml` of the checkout and fails the job when `-local-SNAPSHOT`
+  or the group of the rule is still in the file, which a variant of the rule or stray local text
+  would be. The step has no switch. The Dependency graph job, which runs Gradle without the setup,
+  removes the rule through the new action `actions/local-trust`, and the regeneration of the
+  checksums for Dependabot puts the committed file back before Gradle writes the metadata, so the
+  patch it commits keeps the rule.
+
 ## 1.2.0 - 2026-12-05
 
 ### Added
