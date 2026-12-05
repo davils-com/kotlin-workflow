@@ -5,6 +5,39 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.2.0 - 2026-12-05
+
+### Added
+
+- **A commit is checked once, not three times.** A release pushes one commit to `develop`, to
+  `main` and as a tag, and each run checked it in full: kapi spent 32 + 22 + 41 minutes on the same
+  commit. A green check now leaves the artifact `check-verdict-<fingerprint>`, and the runs of
+  `main` and of the tag take it instead of checking again. The fingerprint is the SHA-256 of the
+  commit, the commit of kotlin-workflow and every option the check reads; the verdict counts only
+  when its runners include those of the run, its reproducible build ran where the run asks for
+  one, and the jobs API reports every check job it relies on as green. While the check of
+  `develop` still runs, the run waits up to `check.reuse.wait-minutes` (30) and then checks
+  itself, as it does whenever anything is in doubt: an error or an incomplete answer of the API,
+  a verdict that a job other than the one recording verdicts wrote, or a failed check of the same
+  commit in another run. `check.reuse.enabled: false` turns it off.
+- **Tag check.** A tag changes what some tasks see, so every tag runs the tasks of
+  `check.reuse.tag-tasks`, by default `kreateChangelogCheck` and `kreateApiSemverCheck`, with the
+  version of the tag in a job of its own, and the release waits for it. A task the build does not
+  have is left out, unless `check.reuse.require-tag-tasks` asks for every one.
+- **The release names the check that verified it.** Its summary and its GitHub release name the
+  run and the fingerprint, and every artifact gets an in-toto test-result attestation of that
+  verdict, which the smoke job verifies. `release.attest.check` switches it off, and `release.yml`
+  takes the verdict as the new optional input `verdict`.
+- `retention.verdict` (90 days) keeps the verdicts.
+
+### Fixed
+
+- **A skipped check no longer lets a snapshot or a release through.** Both started when the check
+  of their run succeeded or was skipped, so a run without the check stage published a commit
+  nobody had checked. They now need a green check of the run or a verdict that the lookup found;
+  the plan refuses `snapshot` or `release` without `check`, and the job Pipeline fails when a
+  planned snapshot or release did not run.
+
 ## 1.1.4
 
 ### Added

@@ -29,3 +29,11 @@ commit and the comment. A pin on a commit that carries no tag is moved to the ne
 instead, so pin releases.
 
 `develop` is never force-pushed: a project may pin one of its commits while it tries a change.
+
+## How a project releases
+
+The same order, `develop`, then `main`, then the tag, is what makes a project's release cheap: the
+run of `develop` checks the commit, and the runs of `main` and of the tag take its verdict instead
+of checking it twice more. Push `main` and the tag after the check of `develop` is green; a run
+that comes earlier waits up to `check.reuse.wait-minutes` and then checks itself. See
+[One check per commit](Workflows.md#one-check-per-commit).

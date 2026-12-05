@@ -40,3 +40,10 @@ A release made by these workflows is attested by this repository:
 ```bash
 gh attestation verify ARTIFACT.jar --repo OWNER/PROJECT --signer-repo davils-com/kotlin-workflow
 ```
+
+Since 1.2.0 it also carries the check that verified the commit:
+
+```bash
+gh attestation verify ARTIFACT.jar --repo OWNER/PROJECT --signer-repo davils-com/kotlin-workflow \
+  --predicate-type https://in-toto.io/attestation/test-result/v0.1 --format json
+```

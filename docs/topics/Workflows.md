@@ -6,10 +6,72 @@ workflow could run before the first one starts.
 
 ## pipeline.yml
 
-Plans, then calls the stages the plan names. `snapshot` and `release` wait for `check` of the
-same run, so a commit is verified once. The last job, **Pipeline**, fails when a stage failed or
-was cancelled and passes when the rest succeeded or was skipped on purpose. Require that one
-check.
+Plans, then calls the stages the plan names. `snapshot` and `release` publish only behind a
+green check: the check of the same run, or the verdict of an earlier run of the same commit (see
+below). A check that was skipped is no check, and the plan refuses `snapshot` or `release` without
+the `check` stage. The last job, **Pipeline**, fails when a stage failed or was cancelled, and when
+a snapshot or a release the plan started did not run; it passes when the rest succeeded or was
+skipped on purpose. Require that one check.
+
+### One check per commit
+
+A release pushes the same commit three times: to `develop`, fast-forward to `main`, and as a tag.
+Each push starts a run, and only the first one checks. The other two take its verdict.
+
+1. The plan computes a **fingerprint**: the SHA-256 of the canonical JSON of the commit, the
+   repository, the repository and commit of kotlin-workflow, and every option the check reads:
+   `jdk`, `runs-on`, `working-directory`, `gradle` without `gradle.cache-write-branches`, `env`
+   without the variable of `release.version-env`, `tools`, `native` and `check` without
+   `check.reuse` and `check.reproducible.enabled`. It also states the **requirement** of the run:
+   the runners of `policy.<event>.os`, the first one primary, and whether `check.reproducible` is
+   on.
+2. A green check, where every runner, the reproducible build and the natives it builds
+   succeeded, gets a verdict from the job **Record the verdict**: the fingerprint, the commit, the
+   kotlin-workflow, the run, the event and branch, its runners and whether it built reproducibly.
+   A push to `develop` or `main` keeps it as the artifact `check-verdict-<fingerprint>` for
+   `retention.verdict` days; a tag keeps none.
+3. On a push to `main` and on a tag, the job **Find the check of this commit** asks the Actions
+   API for the runs of the same workflow file that pushed the same commit to `develop` or `main`
+   of the same repository. When one of them reports a failed check job in its latest attempt,
+   that contradicts every verdict and the run checks itself. Otherwise it takes a verdict when
+   - every check job of that run has finished,
+   - the artifact of its fingerprint exists, has not expired, and was created while a job
+     **Record the verdict** of that run ran, which then succeeded,
+   - the verdict names this fingerprint, commit, repository, kotlin-workflow, run, event and
+     branch and says success,
+   - it names every runner this run asks for, by the same name and labels and with the same
+     primary one, and the jobs API reports the check job of each as successful on those labels,
+   - its reproducible build ran and succeeded when this run asks for one.
+
+   A check on more runners than the tag asks for counts, so a project that widens `os` on
+   `develop` only still reuses. What the job hands on is rebuilt from what it checked, never
+   copied from the artifact.
+4. While the check of such a run is still going, the job waits for it, up to
+   `check.reuse.wait-minutes`, looking less often the longer it waits, and then checks itself.
+   Anything else, from an API error or an incomplete list to a verdict that cannot be read,
+   checks in the run as before. A lookup that failed fails the pipeline only when the check did
+   not run either.
+5. A tag changes what some tasks see: Kreate takes the version from the tag, so it is no
+   snapshot, and the newest tag is the one being released. **Tag check** therefore runs the tasks
+   of `check.reuse.tag-tasks` on every tag, with the version of the tag and the whole history,
+   whether the check ran or was taken; by default Kreate's changelog check and its semantic
+   version check, which read the tags and the history. A task the build does not have is left
+   out, as the check of the tag would leave it out, unless `check.reuse.require-tag-tasks` asks
+   for every one. The release waits for it.
+
+Only these tasks see the version of the tag before a reused check publishes it. A project whose
+check depends on the version, the tag or the event in other ways, such as a test that reads the
+version, adds those tasks to `check.reuse.tag-tasks` or sets
+`policy.tag.overrides.check.reuse.enabled: false`.
+
+The step summary of the run names the run that verified the commit, and a release binds that
+verdict to its artifacts. `check.reuse.enabled: false` turns the reuse off, for every event or,
+through `policy.<event>.overrides`, for one.
+
+The plan job reads the repository, and the lookup job reads the Actions runs, jobs and artifacts
+(`actions: read`), which `actions: write` of the caller covers. A run that cannot name its
+kotlin-workflow (`job.workflow_repository`, `job.workflow_sha`) reuses nothing, and its plan
+refuses a release, which could not name the check behind it.
 
 Inputs: `config-file`, `config`, `stages`, `dry-run`. Secrets, all optional: `MAVEN_USERNAME`,
 `MAVEN_PASSWORD`, `SIGNING_KEY`, `SIGNING_KEY_ID`, `SIGNING_PASSWORD`.
@@ -109,9 +171,16 @@ Permissions: `contents: read`, `pull-requests: read`. Secrets: `MAVEN_USERNAME`,
 | Gate | The tag is on `release.gate.branch`, equals the version in `release.gate.version-file`, and is no snapshot |
 | Natives | With `native.runners`: builds the natives of the version on a runner per platform, see [Native libraries](Native-Libraries.md) |
 | Preflight | Lists the publications and looks each one up in the releases repository, without credentials |
-| Publish | Builds without secrets, uploads the missing publications signed, attests provenance and an SBOM. Runs in `release.environment`, which is the approval gate |
+| Publish | Builds without secrets, uploads the missing publications signed, attests provenance, an SBOM and the check. Runs in `release.environment`, which is the approval gate |
 | Smoke | Downloads every file as a consumer, verifies the attestations, optionally builds a consumer project |
-| GitHub release | Creates the release with generated notes or with the notes of `kreateChangelogNotes` |
+| GitHub release | Creates the release with generated notes or with the notes of `kreateChangelogNotes`, and names the run that verified the commit |
+
+Called from `pipeline.yml`, the release gets the `verdict` of the check that verified the commit.
+Its summary names that run and the fingerprint, and with `release.attest.check` every subject of
+`release.attest.subjects` gets an in-toto test-result attestation
+(`https://in-toto.io/attestation/test-result/v0.1`): the run as `url`, the fingerprint as the
+`sha256` digest of its configuration, the commit, and the check jobs that passed. The smoke job
+verifies it on the served files.
 
 A releases repository refuses to overwrite a file, so an interrupted release cannot simply run
 again. The preflight tells three states apart: a publication that is missing is uploaded, one
@@ -123,6 +192,8 @@ build. A composite build, or a build that needs a fixed order, lists them with `
 
 With `dry-run`, the gate takes the declared version and only warns about the branch, the build
 runs, and nothing is uploaded, attested or released.
+
+Inputs: `plan`, `config-file`, `config`, `version`, `dry-run`, `verdict`.
 
 Permissions: `contents: write`, `id-token: write`, `attestations: write`,
 `pull-requests: read`. Secrets: `MAVEN_USERNAME`, `MAVEN_PASSWORD`, and the signing secrets

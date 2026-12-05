@@ -62,7 +62,10 @@ job runs, so no configuration can change it.
   filtered.
 - **Drafts.** `pull-request.drafts: false` skips every stage while a pull request is a draft.
 - **The `stages` input.** A manual run can name its stages; that replaces the policy and the path
-  filter.
+  filter. `snapshot` and `release` need `check` next to them: the plan refuses them alone.
+- **A verdict of the same commit.** On a push to `main` and on a tag the check is taken from an
+  earlier run that checked the same commit with the same configuration; see
+  [One check per commit](Workflows.md#one-check-per-commit).
 
 ## Schedules
 
