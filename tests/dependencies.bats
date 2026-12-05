@@ -4,6 +4,8 @@ load helpers
 
 setup() {
   setup_workspace
+  export RUNNER_TEMP="$workspace/runner-temp"
+  mkdir -p "$RUNNER_TEMP"
   git init --quiet --bare --initial-branch=main origin
   git clone --quiet origin checkout 2>/dev/null
   cd checkout
@@ -119,7 +121,7 @@ case "$*" in *write-verification*) sed -i "s|</verification-metadata>|<component
   gradlew_seeing_the_rule
   regenerate
   [ "$status" -eq 0 ]
-  [[ "$output" == *"Restored the committed gradle/verification-metadata.xml."* ]]
+  [[ "$output" == *"Restored the committed "*"/gradle/verification-metadata.xml."* ]]
   [ "$(output_value changed)" = "true" ]
   grep -q '^+<component name="library" version="2.0.0"/>$' "$patch"
   ! grep -q '^-.*local-SNAPSHOT' "$patch"
@@ -144,6 +146,39 @@ case "$*" in *write-verification*) sed -i "s|</verification-metadata>|<component
   [ "$(output_value changed)" = "true" ]
   ! grep -q "gradle/verification-metadata.xml" "$patch"
   grep -qF -- "$local_rule" gradle/verification-metadata.xml
+}
+
+@test "an empty verification file setting puts back the metadata only, not the regenerated lock files" {
+  config="$(jq --compact-output '.dependencies.verification.file = ""' <<<"$config")"
+  commit_local_rule_and_set_up
+  gradlew 'echo new-lock >app/gradle.lockfile'
+  regenerate
+  [ "$status" -eq 0 ]
+  [ "$(output_value changed)" = "true" ]
+  [ "$(cat app/gradle.lockfile)" = "new-lock" ]
+  grep -q '^+new-lock$' "$patch"
+  ! grep -q "gradle/verification-metadata.xml" "$patch"
+  grep -qF -- "$local_rule" gradle/verification-metadata.xml
+}
+
+@test "metadata that a lock invocation changed after the rule was removed fails the regeneration" {
+  config="$(jq --compact-output '.dependencies.verification.enabled = false' <<<"$config")"
+  commit_local_rule_and_set_up
+  gradlew 'echo new-lock >app/gradle.lockfile; echo "<verification-metadata>new</verification-metadata>" >gradle/verification-metadata.xml'
+  regenerate
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"changed after the trust rule was removed"* ]]
+  [ ! -s "$patch" ]
+}
+
+@test "only the files the setup changed are put back" {
+  commit_local_rule_and_set_up
+  echo "edited" >src/App.kt
+  gradlew_seeing_the_rule
+  regenerate
+  [ "$status" -eq 0 ]
+  [ "$(cat src/App.kt)" = "edited" ]
+  [ "$(jq 'length' "$RUNNER_TEMP/kotlin-workflow-local-trust/manifest.json")" = "1" ]
 }
 
 @test "a checked patch is committed and pushed to the branch of the pull request" {
