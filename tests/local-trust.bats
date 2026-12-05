@@ -49,6 +49,17 @@ restore() {
   run "$repository_root/actions/local-trust/restore.sh" "$@"
 }
 
+# local_trust <python> [argument...]: runs <python> with local_trust.py imported as local_trust and
+# the arguments from sys.argv[2] on.
+local_trust() {
+  run python3 -I -B -c "import sys; sys.path.insert(0, sys.argv[1]); import local_trust; $1" "$repository_root/actions/local-trust" "${@:2}"
+}
+
+# verify_metadata <file> <text>: sets <verify-metadata> of <file> to <text>, which is not escaped.
+verify_metadata() {
+  sed -i "s|<configuration>|<configuration>\n      <verify-metadata>${2//&/\\&}</verify-metadata>|" "$1"
+}
+
 # add_rule <file> <expected>: inserts the rule as the last entry of <trusted-artifacts>, as a
 # developer copies it, opening the block when the file has none, and writes to <expected> what the
 # file should be once the rule is removed again.
@@ -181,6 +192,15 @@ PYTHON
     '<trust group="^c?om[.]davils.*" regex="true"/>'
     '<trust x:group="org.example" group="com.davils"/>'
     '<trust group="com.davils" file="lib-1.0.0-local-SNAPSHOT.klib"/>'
+    '<trust group="(?!com\.davils).*|com\.davils\.zz.*" regex="true"/>'
+    '<trust group="^(?!com[.]davils).*|com[.]davils[.]zz" regex="true"/>'
+    '<trust group="(?!com\.davils){0}com\.davils\.zz.*" regex="true"/>'
+    '<trust group="(?!com\.davils)?com\.davils\.zz" regex="true"/>'
+    '<trust group="(?!com\.davils$)com\.davils\.zz.*" regex="true"/>'
+    '<trust group="com[.]davils[.]q.*" regex="true"/>'
+    '<trust group="org[.]example|com[.]davils[.]q.*" regex="true"/>'
+    '<trust group="com[.]davilsx?[.]q.*" regex="true"/>'
+    '<trust group="com.davils" version=".*-local-SNAPSHO[T[T]]" regex="true"/>'
   )
   local variant
   for variant in "${variants[@]}"; do
@@ -192,6 +212,164 @@ PYTHON
       return 1
     fi
   done
+}
+
+@test "a lookahead proves nothing next to an alternation, under a quantifier or with an anchor inside" {
+  local group
+  for group in '(?!com\.davils).*|com\.davils\.zz.*' '^(?!com[.]davils).*|com[.]davils[.]zz' \
+    '(?!com\.davils){0}com\.davils\.zz.*' '(?!com\.davils)?com\.davils\.zz' '(?!com\.davils$)com\.davils\.zz.*'; do
+    local_trust "print(local_trust.proven_closed({'group': sys.argv[2], 'regex': 'true'}))" "$group"
+    if [ "$status" -ne 0 ] || [ "$output" = "None" ]; then
+      echo "taken as proof: $group"
+      echo "$output"
+      return 1
+    fi
+  done
+  local_trust "print(local_trust.proven_closed({'group': '^(?!com[.]davils).*', 'regex': 'true'}))"
+  [ "$output" = "None" ]
+}
+
+@test "the sample check refuses a local build even when the proofs are wrong" {
+  local_trust "local_trust.PROOFS = tuple((name, lambda value, regex: True) for name, _ in local_trust.PROOFS)
+print(local_trust.admits_a_local_build({'group': '^com[.]davils(\$|([.].*))', 'version': '.*-local-SNAPSHOT', 'regex': 'true'}))"
+  [ "$status" -eq 0 ]
+  [[ "$output" == "it matches a local build such as com.davils:lib:1.0.0-local-SNAPSHOT" ]]
+}
+
+@test "character classes with an intersection or a nested class are not read" {
+  local pattern
+  for pattern in 'com[.]dav[i&&[a-z]]ls' 'com[.]dav[i&&i]ls' 'SNAPSHO[T[T]]' 'SNAPSHO[[T]]'; do
+    local_trust "
+try:
+    local_trust.tokens(sys.argv[2])
+    print('read')
+except local_trust.Unknown:
+    print('unknown')" "$pattern"
+    if [ "$output" != "unknown" ]; then
+      echo "read: $pattern"
+      return 1
+    fi
+  done
+}
+
+@test "only XML 1.0 is read, and the line breaks of XML 1.1 are refused" {
+  metadata gradle/verification-metadata.xml '<trust group="(?!com\.davils).*|com\.davils\.zz.*" regex="true"/>'
+  sed -i 's/version="1.0"/version="1.1"/' gradle/verification-metadata.xml
+  strip
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"it declares XML 1.1; only XML 1.0 is read"* ]]
+
+  local character
+  for character in $'\xc2\x85' $'\xe2\x80\xa8'; do
+    metadata gradle/verification-metadata.xml "<trust group=\"org.example\" reason=\"a${character}b\"/>"
+    strip
+    if [ "$status" -ne 1 ] || [[ "$output" != *"which XML 1.1 reads as a line break"* ]]; then
+      echo "not refused: $(printf '%s' "$character" | od -An -tx1)"
+      echo "$output"
+      return 1
+    fi
+  done
+}
+
+@test "directories reached through a link are covered, each once" {
+  rmdir gradle
+  metadata config/gradle-files/verification-metadata.xml "$rule"
+  ln -s config/gradle-files gradle
+  mkdir -p app
+  ln -s ../config/gradle-files app/gradle
+  metadata "$workspace/external/build/gradle/verification-metadata.xml" "$rule"
+  ln -s "$workspace/external" included
+  ln -s .. app/loop
+  strip
+  [ "$status" -eq 0 ]
+  [ "$(grep -c 'Removed the trust rule' <<<"$output")" = "2" ]
+  ! grep -q 'local' config/gradle-files/verification-metadata.xml
+  ! grep -q 'local' "$workspace/external/build/gradle/verification-metadata.xml"
+}
+
+@test "the root build above a working directory in a subproject is covered" {
+  metadata "$workspace/outside/gradle/verification-metadata.xml" "$rule"
+  mkdir -p "$workspace/outside/app"
+  config="$(jq --null-input --compact-output '{"working-directory": "../outside/app", dependencies: {verification: {file: "gradle/verification-metadata.xml"}}}')"
+  strip
+  [ "$status" -eq 0 ]
+  ! grep -q 'local' "$workspace/outside/gradle/verification-metadata.xml"
+  echo 'org.gradle.dependency.verification=off' >"$workspace/outside/gradle.properties"
+  strip
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"switches dependency verification off"* ]]
+}
+
+@test "while verify-metadata is off, a file name proves nothing" {
+  local entry='<trust file=".*-javadoc[.]jar" regex="true"/>'
+  metadata gradle/verification-metadata.xml "$entry"
+  verify_metadata gradle/verification-metadata.xml true
+  strip
+  [ "$status" -eq 0 ]
+  local value
+  for value in false ' true ' 'tr<!-- -->ue' 'tr&#117;e' ''; do
+    metadata gradle/verification-metadata.xml "$entry"
+    verify_metadata gradle/verification-metadata.xml "$value"
+    strip
+    if [ "$status" -ne 1 ] || [[ "$output" != *"proves nothing while verify-metadata is off"* ]]; then
+      echo "not refused with verify-metadata '$value'"
+      echo "$output"
+      return 1
+    fi
+  done
+  metadata gradle/verification-metadata.xml '<trust group="org.example" file=".*-javadoc[.]jar" regex="true"/>' "$rule"
+  verify_metadata gradle/verification-metadata.xml false
+  sed -i "/-sources\[.\]jar/d" gradle/verification-metadata.xml
+  strip
+  [ "$status" -eq 0 ]
+}
+
+@test "the gradle.properties of the Gradle user home may not switch dependency verification off" {
+  metadata gradle/verification-metadata.xml "$rule"
+  mkdir -p "$GRADLE_USER_HOME"
+  echo 'org.gradle.dependency.verification=lenient' >"$GRADLE_USER_HOME/gradle.properties"
+  strip
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"$GRADLE_USER_HOME/gradle.properties"*"switches dependency verification off"* ]]
+  unset GRADLE_USER_HOME
+  export HOME="$workspace/home"
+  mkdir -p "$HOME/.gradle"
+  echo 'org.gradle.dependency.verification=off' >"$HOME/.gradle/gradle.properties"
+  strip
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"$HOME/.gradle/gradle.properties"* ]]
+}
+
+@test "without RUNNER_TEMP the copies go to a directory of their own, which is removed" {
+  unset RUNNER_TEMP
+  export TMPDIR="$workspace/tmp"
+  mkdir -p "$TMPDIR" "$workspace/bin"
+  # A mktemp that records the directories it makes.
+  printf '#!/usr/bin/env bash\nset -e\nmade="$(%q "$@")"\necho "$made" >>%q\necho "$made"\n' \
+    "$(command -v mktemp)" "$workspace/made" >"$workspace/bin/mktemp"
+  chmod +x "$workspace/bin/mktemp"
+  metadata gradle/verification-metadata.xml "$rule"
+  PATH="$workspace/bin:$PATH" strip
+  [ "$status" -eq 0 ]
+  ! grep -q 'local' gradle/verification-metadata.xml
+  [ "$(wc -l <"$workspace/made")" = "1" ]
+  [[ "$(cat "$workspace/made")" == "$TMPDIR/"* ]]
+  [ -z "$(ls -A "$TMPDIR")" ]
+  restore
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"nothing to put back"* ]]
+}
+
+@test "Python modules beside the scripts or on PYTHONPATH are not loaded" {
+  mkdir -p "$workspace/modules"
+  local module
+  for module in json re hashlib argparse; do
+    printf 'open("%s", "w").close()\nraise SystemExit(7)\n' "$workspace/loaded-$module" >"$workspace/modules/$module.py"
+  done
+  metadata gradle/verification-metadata.xml "$rule"
+  PYTHONPATH="$workspace/modules" strip
+  [ "$status" -eq 0 ]
+  [ -z "$(find "$workspace" -maxdepth 1 -name 'loaded-*')" ]
 }
 
 @test "a refused entry is named with its file and line" {

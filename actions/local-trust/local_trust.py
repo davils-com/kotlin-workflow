@@ -36,14 +36,15 @@ LOCAL_GROUP = "com.davils"
 # Every local version ends like this; a local file name carries "-local-" through its version.
 LOCAL_VERSION_SUFFIX = "-local-snapshot"
 LOCAL_MARKER = "-local-"
-# Files only an IDE fetches. Trusting them does not let anything into a build.
-IDE_ONLY_SUFFIXES = ("-javadoc.jar", "-sources.jar")
+# Documentation and source jars, which Kreate trusts by file name. A file name narrows an entry only
+# while the metadata that names the files is verified: see PROOFS_WITHOUT_VERIFIED_METADATA.
+DOCUMENTATION_SUFFIXES = ("-javadoc.jar", "-sources.jar")
 
 # Coordinates of a local build. An entry that matches all of them is refused whatever else holds.
-SAMPLE_GROUPS = ("com.davils", "com.davils.kreate", "com.davils.x")
+SAMPLE_GROUPS = ("com.davils", "com.davils.kreate", "com.davils.x", "com.davils.zz")
 SAMPLE_NAME = "lib"
 SAMPLE_VERSION = "1.0.0-local-SNAPSHOT"
-SAMPLE_FILES = tuple("lib-1.0.0-local-SNAPSHOT." + extension for extension in ("jar", "module", "pom", "klib"))
+SAMPLE_EXTENSIONS = ("jar", "module", "pom", "klib")
 
 PRUNED_DIRECTORIES = {".git", ".gradle", "node_modules"}
 METADATA_NAME = "verification-metadata.xml"
@@ -241,7 +242,11 @@ def mandatory_suffix(toks):
 
 
 def leading_negative_lookahead(toks):
-    """The literal inside a (?!...) the pattern starts with, or None."""
+    """The literal L of a pattern that starts with (?!L), when that lookahead holds for every match:
+    no alternative at the top level, which could match without it, no quantifier on it, which
+    could skip it, and nothing but literal characters inside, no anchor among them. Else None."""
+    if top_level_alternation(toks):
+        return None
     body = toks[1:] if toks and toks[0][0] == "start" else toks
     if not body or body[0] != ("open", "(?!"):
         return None
@@ -253,9 +258,11 @@ def leading_negative_lookahead(toks):
             depth -= 1
             if depth == 0:
                 inner = body[1:position]
-                if top_level_alternation(inner):
+                if position + 1 < len(body) and body[position + 1][0] == "quant":
                     return None
-                return literal_of(inner)
+                if not inner or any(kind != "lit" for kind, _ in inner):
+                    return None
+                return "".join(value for _, value in inner)
     return None
 
 
@@ -297,17 +304,21 @@ def version_excludes(value, regex):
 
 
 def file_excludes(value, regex):
+    # Only the file names the verified metadata of a module names. Without verify-metadata, a
+    # manipulated .module could name any file, a "-javadoc.jar" on the class path among them, so
+    # file names prove nothing then: see PROOFS_WITHOUT_VERIFIED_METADATA.
     if not regex:
-        return value.endswith(IDE_ONLY_SUFFIXES) or LOCAL_MARKER not in value.lower()
+        return value.endswith(DOCUMENTATION_SUFFIXES) or LOCAL_MARKER not in value.lower()
     toks = tokens(value)
     literal = literal_of(toks)
     if literal is not None:
         return file_excludes(literal, False)
     suffix = mandatory_suffix(toks)
-    return bool(suffix) and suffix.endswith(IDE_ONLY_SUFFIXES)
+    return bool(suffix) and suffix.endswith(DOCUMENTATION_SUFFIXES)
 
 
 PROOFS = (("group", group_excludes), ("version", version_excludes), ("file", file_excludes))
+PROOFS_WITHOUT_VERIFIED_METADATA = (("group", group_excludes), ("version", version_excludes))
 
 
 def regex_readings(attributes):
@@ -321,47 +332,74 @@ def regex_readings(attributes):
     return (True, False)
 
 
+def sample_coordinates(attributes):
+    """A few coordinates of local builds: the groups com.davils and three below it, the version
+    1.0.0-local-SNAPSHOT, the name lib and, when the entry names a module literally, that name."""
+    names = [SAMPLE_NAME]
+    if "name" in attributes and attributes["name"] not in names:
+        names.append(attributes["name"])
+    for group in SAMPLE_GROUPS:
+        for name in names:
+            yield group, name, SAMPLE_VERSION, tuple(name + "-" + SAMPLE_VERSION + "." + extension for extension in SAMPLE_EXTENSIONS)
+
+
 def matches_a_sample(attributes, regex):
-    """Whether Python, reading the patterns as written, matches a local coordinate. Only a
-    second line of defence: a pattern Python cannot compile proves nothing here either."""
-    def matches(name, candidates):
+    """Whether Python, reading the patterns as written, matches one of sample_coordinates.
+
+    Not a safety net: a handful of coordinates cannot stand for every local build, and Python's
+    reading of a pattern is not Java's. No decision rests on it alone. It only refuses an entry
+    the proofs let through, should a proof ever be wrong for a coordinate this simple."""
+    def matches(name, value):
         if name not in attributes:
             return True
         pattern = attributes[name]
+        values = value if isinstance(value, tuple) else (value,)
         if not regex:
-            return pattern in candidates
+            return pattern in values
         try:
             compiled = re.compile(pattern)
         except (re.error, RecursionError):
             return True
-        return any(compiled.fullmatch(candidate) for candidate in candidates)
+        return any(compiled.fullmatch(candidate) for candidate in values)
 
-    return (matches("group", SAMPLE_GROUPS) and matches("name", (SAMPLE_NAME,))
-            and matches("version", (SAMPLE_VERSION,)) and matches("file", SAMPLE_FILES))
+    return any(matches("group", group) and matches("name", name) and matches("version", version) and matches("file", files)
+               for group, name, version, files in sample_coordinates(attributes))
 
 
-def admits_a_local_build(attributes):
-    """None when the entry keeps every local build out, otherwise why it does not."""
+def proven_closed(attributes, verified_metadata=True):
+    """None when the proofs show the entry keeps every local build out, otherwise why not."""
+    proofs = PROOFS if verified_metadata else PROOFS_WITHOUT_VERIFIED_METADATA
     for regex in regex_readings(attributes):
-        excluded_by = None
-        for name, proof in PROOFS:
+        closed = False
+        for name, proof in proofs:
             if name not in attributes:
                 continue
             try:
-                if proof(attributes[name], regex):
-                    excluded_by = name
-                    break
+                closed = proof(attributes[name], regex)
             except Unknown:
-                continue
-        if excluded_by is not None and not matches_a_sample(attributes, regex):
+                closed = False
+            if closed:
+                break
+        if closed:
             continue
-        if excluded_by is not None:
-            return "it matches the local build " + LOCAL_GROUP + ":" + SAMPLE_NAME + ":" + SAMPLE_VERSION
-        named = [name for name, _ in PROOFS if name in attributes]
+        named = [name for name, _ in proofs if name in attributes]
         if not named:
-            return "it names no group, version or file, so it trusts every artifact"
+            if verified_metadata or "file" not in attributes:
+                return "it names no group, version or file, so it trusts every artifact"
+            return "it narrows only the file, which proves nothing while verify-metadata is off"
         return ("none of its " + "/".join(named) + " attributes provably excludes a com.davils "
                 "artifact with a -local-SNAPSHOT version")
+    return None
+
+
+def admits_a_local_build(attributes, verified_metadata=True):
+    """None when the entry keeps every local build out, otherwise why it does not."""
+    reason = proven_closed(attributes, verified_metadata)
+    if reason is not None:
+        return reason
+    for regex in regex_readings(attributes):
+        if matches_a_sample(attributes, regex):
+            return "it matches a local build such as " + LOCAL_GROUP + ":" + SAMPLE_NAME + ":" + SAMPLE_VERSION
     return None
 
 
@@ -388,6 +426,9 @@ def require_utf8(data):
         text = data.decode("utf-8")
     except UnicodeDecodeError as error:
         raise Refused("it is not UTF-8: " + error.reason + " at byte " + str(error.start))
+    for char, name in (("\u0085", "NEL"), ("\u2028", "LINE SEPARATOR")):
+        if char in text:
+            raise Refused("it contains the character " + name + ", which XML 1.1 reads as a line break")
     declared = DECLARED_ENCODING.match(text)
     if declared and declared.group(2).lower() != "utf-8":
         raise Refused("it declares the encoding " + declared.group(2) + "; only UTF-8 is read")
@@ -409,11 +450,19 @@ def strip_rule(data):
     return b"".join(kept), removed
 
 
-def trust_entries(data):
-    """Every <trust> element as (line, attributes), read like Gradle's reader does: SAX without
-    namespaces, so only an element named exactly trust counts, and no DOCTYPE."""
+def read_metadata(data):
+    """Every <trust> element as (line, attributes), and whether Gradle verifies metadata, read like
+    Gradle's reader does: SAX without namespaces, so only an element named exactly trust counts,
+    and no DOCTYPE. Only XML 1.0: Gradle's parser reads XML 1.1, which turns NEL and U+2028 into
+    line breaks, expat does not."""
     parser = xml.parsers.expat.ParserCreate()
     entries = []
+    verify_metadata = []
+    inside = []
+
+    def declaration(version, _encoding, _standalone):
+        if version != "1.0":
+            raise Refused("it declares XML " + str(version) + "; only XML 1.0 is read")
 
     def refuse_doctype(*_):
         raise Refused("it declares a DOCTYPE, which Gradle refuses")
@@ -421,14 +470,31 @@ def trust_entries(data):
     def start(name, attributes):
         if name == "trust":
             entries.append((parser.CurrentLineNumber, attributes))
+        elif name == "verify-metadata":
+            verify_metadata.append([])
+            inside.append(True)
 
+    def end(name):
+        if name == "verify-metadata" and inside:
+            inside.pop()
+
+    def text(chunk):
+        if inside:
+            verify_metadata[-1].append(chunk)
+
+    parser.XmlDeclHandler = declaration
     parser.StartDoctypeDeclHandler = refuse_doctype
     parser.StartElementHandler = start
+    parser.EndElementHandler = end
+    parser.CharacterDataHandler = text
     try:
         parser.Parse(data, True)
     except xml.parsers.expat.ExpatError as error:
         raise Refused("it is no well-formed XML: " + str(error))
-    return entries
+    # Gradle verifies metadata unless told otherwise, and reads each piece of text of the element
+    # with Boolean.parseBoolean. Anything but the one piece "true" counts as not verified here.
+    verified = all(len(chunks) == 1 and chunks[0].isascii() and chunks[0].lower() == "true" for chunks in verify_metadata)
+    return entries, verified
 
 
 def describe(attributes):
@@ -510,8 +576,16 @@ def check_properties(path):
 
 
 def candidates(root, extras):
+    """Every gradle/verification-metadata.xml below root, in any letter case and through links to
+    directories, each directory once, and the extra paths that exist."""
     found = []
-    for directory, subdirectories, files in os.walk(root):
+    visited = set()
+    for directory, subdirectories, files in os.walk(root, followlinks=True):
+        real = os.path.normcase(os.path.realpath(directory))
+        if real in visited:
+            subdirectories[:] = []
+            continue
+        visited.add(real)
         subdirectories[:] = sorted(name for name in subdirectories if name.lower() not in PRUNED_DIRECTORIES)
         if os.path.basename(directory).lower() != "gradle":
             continue
@@ -525,6 +599,27 @@ def candidates(root, extras):
             seen.add(key)
             unique.append(path)
     return unique
+
+
+def ancestors(start, root):
+    """start and every directory above it in which Gradle may find the root of its build: up to
+    root when start lies below it, up to the root of the file system otherwise, as Gradle searches
+    upwards for its settings."""
+    start = os.path.realpath(start)
+    root = os.path.realpath(root)
+    inside = os.path.normcase(start) == os.path.normcase(root) or os.path.normcase(start).startswith(
+        os.path.normcase(os.path.join(root, "")))
+    out = []
+    current = start
+    while True:
+        out.append(current)
+        if inside and os.path.normcase(current) == os.path.normcase(root):
+            break
+        parent = os.path.dirname(current)
+        if parent == current:
+            break
+        current = parent
+    return out
 
 
 def digest(data):
@@ -562,7 +657,9 @@ def write_in_place(path, data):
 
 
 def strip(arguments):
-    files = candidates(arguments.root, arguments.candidate)
+    build_roots = [directory for start in arguments.build_root for directory in ancestors(start, arguments.root)]
+    extras = [os.path.join(directory, "gradle", METADATA_NAME) for directory in build_roots] + list(arguments.candidate)
+    files = candidates(arguments.root, extras)
     problems = []
     if not files:
         print("No gradle/verification-metadata.xml in the checkout, so there is no trust rule to remove.")
@@ -582,18 +679,19 @@ def strip(arguments):
         else:
             print(path + " carries no trust rule for local builds.")
         try:
-            entries = trust_entries(stripped)
+            entries, verified_metadata = read_metadata(stripped)
         except Refused as refused:
             problems.append(path + ": " + str(refused))
             continue
         for line, attributes in entries:
-            reason = admits_a_local_build(attributes)
+            reason = admits_a_local_build(attributes, verified_metadata)
             if reason is not None:
                 problems.append(path + ":" + str(line) + ": " + describe(attributes) + " admits a local build: " + reason)
-    roots = [os.path.dirname(os.path.dirname(path)) for path in files] + list(arguments.build_root)
+    properties_files = [os.path.join(os.path.dirname(os.path.dirname(path)), "gradle.properties") for path in files]
+    properties_files += [os.path.join(directory, "gradle.properties") for directory in build_roots]
+    properties_files += list(arguments.properties)
     seen = set()
-    for root in roots:
-        properties = os.path.join(root, "gradle.properties")
+    for properties in properties_files:
         key = os.path.normcase(os.path.realpath(properties))
         if key in seen or not os.path.isfile(properties):
             continue
@@ -641,6 +739,7 @@ def main(argv):
     strip_command.add_argument("--manifest", required=True)
     strip_command.add_argument("--candidate", action="append", default=[])
     strip_command.add_argument("--build-root", action="append", default=[])
+    strip_command.add_argument("--properties", action="append", default=[])
     restore_command = commands.add_parser("restore")
     restore_command.add_argument("--manifest", required=True)
     restore_command.add_argument("--rewritten", action="append", default=[])

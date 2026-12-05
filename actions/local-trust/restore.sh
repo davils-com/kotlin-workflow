@@ -15,6 +15,10 @@ source "$here/../_lib/common.sh"
 # shellcheck source=../_lib/python.sh
 source "$here/../_lib/python.sh"
 
+if [ -z "${RUNNER_TEMP:-}" ]; then
+  echo "No RUNNER_TEMP, so strip.sh kept no copies and there is nothing to put back."
+  exit 0
+fi
+
 find_python
-"${python_command[@]}" "$here/local_trust.py" restore \
-  --manifest "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/kotlin-workflow-local-trust" "$@"
+"${python_command[@]}" "$here/local_trust.py" restore --manifest "$RUNNER_TEMP/kotlin-workflow-local-trust" "$@"
