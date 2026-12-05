@@ -542,3 +542,36 @@ YAML
   plan
   [ "$status" -eq 0 ]
 }
+
+@test "a configuration that switches dependency verification off, to lenient or to writing is refused" {
+  push_to develop
+  local setting
+  for setting in \
+    'gradle: { args: ["--dependency-verification=off"] }' \
+    'gradle: { args: ["--dependency-verification", "lenient"] }' \
+    'gradle: { args: ["-F", "off"] }' \
+    'gradle: { args: ["-Foff"] }' \
+    'gradle: { args: ["--write-verification-metadata", "sha256"] }' \
+    'gradle: { args: ["-M", "sha256"] }' \
+    'gradle: { args: ["-Dorg.gradle.dependency.verification=off"] }' \
+    'env: { GRADLE_OPTS: "-Dorg.gradle.dependency.verification=lenient" }' \
+    'env: { ORG_GRADLE_DEPENDENCY_VERIFICATION: "off" }' \
+    'check: { invocations: [["integrationTest", "--dependency-verification=off"]] }' \
+    'policy: { push-develop: { overrides: { gradle: { args: ["--dependency-verification=lenient"] } } } }'; do
+    : >"$GITHUB_OUTPUT"
+    echo "$setting" >"$KW_CONFIG_FILE"
+    plan
+    if [ "$status" -ne 1 ] || [[ "$output" != *"dependency verification"* ]]; then
+      echo "not refused: $setting"
+      echo "$output"
+      return 1
+    fi
+  done
+}
+
+@test "the strict forms of dependency verification pass" {
+  push_to develop
+  echo 'gradle: { args: ["--stacktrace", "--dependency-verification=strict", "-Dorg.gradle.dependency.verification=strict"] }' >"$KW_CONFIG_FILE"
+  plan
+  [ "$status" -eq 0 ]
+}

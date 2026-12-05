@@ -9,6 +9,14 @@ def native_platforms: ["linux", "windows", "macos"] | map(. as $os | ["x86_64", 
 
 def native_stage_names: ["check", "snapshot", "release"];
 
+# Whether a string of the configuration, a Gradle argument or a variable, would make Gradle verify
+# dependencies leniently, not at all, or only write the metadata: --dependency-verification (-F),
+# --write-verification-metadata (-M), and the Gradle property org.gradle.dependency.verification.
+# Only the strict forms pass; CI verifies strictly whatever the project's own build says.
+def verification_switch:
+  (. != "--dependency-verification=strict" and . != "-Dorg.gradle.dependency.verification=strict")
+  and (test("^(--dependency-v|--write-v|-[FM])") or test("dependency[._-]?verification"; "i"));
+
 # The runners of the native stage are a list of objects the defaults cannot describe, so they are
 # checked here, after every layer is merged.
 def native_problems:
@@ -173,7 +181,12 @@ def os_matrix:
             | (if ($wait | type) != "number" or $wait < 0 or $wait > 300 or $wait != ($wait | floor)
                then ["check.reuse.wait-minutes: expected a whole number from 0 to 300, got \($wait)"]
                else [] end) as $reuseErrors
-            | if ($stageErrors + $reuseErrors | length) > 0 then {errors: ($stageErrors + $reuseErrors)}
+            | ([$merged | paths(type == "string") as $path | ($merged | getpath($path)) as $value
+                | select($value | verification_switch)
+                | "\($path | map(tostring) | join(".")): '\($value)' switches dependency verification off, to lenient or to writing; CI verifies strictly, so leave it out or write it as --dependency-verification=strict"]
+               + [$merged.env | keys[] | select(test("dependency[._-]?verification"; "i"))
+                  | "env.\(.): a variable about dependency verification; CI verifies strictly, so leave it out"]) as $verificationErrors
+            | if ($stageErrors + $reuseErrors + $verificationErrors | length) > 0 then {errors: ($stageErrors + $reuseErrors + $verificationErrors)}
               else
             (if $event == "tag" then released_version($merged) else "" end) as $version
             | (if ($merged.native.runners | length) > 0 then $merged.native.stages else [] end) as $nativeStages
