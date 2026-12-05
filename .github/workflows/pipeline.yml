@@ -5,7 +5,11 @@ name: Pipeline
 #
 #   plan          resolves the configuration and decides the stages, the runners and the cache
 #   dependencies  regenerates locks and checksums on a pull request of Dependabot
+#   reuse         on a push to main and on a tag, finds the verdict of an earlier run that checked
+#                 the same commit with the same check; anything in doubt checks here
 #   check         builds and verifies, once per commit; snapshot and release wait for it
+#   verdict       records a green check, for a later run of the commit and for the release
+#   tag-check     on a tag, runs the tasks whose result depends on the tag
 #   security      scans, the dependency review of a pull request and the dependency graph
 #   snapshot      publishes <version>-SNAPSHOT
 #   release       publishes a tag
@@ -71,6 +75,10 @@ jobs:
       stages: ${{ steps.plan.outputs.stages }}
       matrix: ${{ steps.plan.outputs.matrix }}
       version: ${{ steps.plan.outputs.version }}
+      fingerprint: ${{ steps.plan.outputs.fingerprint }}
+      requirement: ${{ steps.plan.outputs.requirement }}
+      reuse: ${{ steps.plan.outputs.reuse }}
+      tag-check: ${{ steps.plan.outputs.tag-check }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -86,6 +94,38 @@ jobs:
           stages: ${{ inputs.stages }}
           dry-run: ${{ inputs.dry-run }}
           token: ${{ github.token }}
+          workflow-repository: ${{ job.workflow_repository }}
+          workflow-sha: ${{ job.workflow_sha }}
+          identity-required: 'true'
+
+  # A commit is checked once. A push to main and a tag usually carry a commit that develop checked
+  # already, so they take that verdict when it covers the same check: the same commit, the same
+  # kotlin-workflow, the same configuration, at least the same runners, every check job green by
+  # the jobs API. While the check of develop still runs, this job waits for it up to
+  # check.reuse.wait-minutes. Whatever goes wrong leaves check-reused false, and the check runs.
+  reuse:
+    name: Find the check of this commit
+    needs: plan
+    if: ${{ needs.plan.outputs.reuse == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ fromJSON(needs.plan.outputs.config).run.reuse-timeout }}
+    permissions:
+      actions: read
+    outputs:
+      check-reused: ${{ steps.reuse.outputs.reused }}
+      run-url: ${{ steps.reuse.outputs.run-url }}
+      verdict: ${{ steps.reuse.outputs.verdict }}
+    steps:
+      - name: Look for the verdict
+        id: reuse
+        uses: $/actions/check-reuse
+        with:
+          config: ${{ needs.plan.outputs.config }}
+          fingerprint: ${{ needs.plan.outputs.fingerprint }}
+          requirement: ${{ needs.plan.outputs.requirement }}
+          token: ${{ github.token }}
+          workflow-repository: ${{ job.workflow_repository }}
+          workflow-sha: ${{ job.workflow_sha }}
 
   dependencies:
     name: Dependencies
@@ -101,12 +141,14 @@ jobs:
 
   # When the dependencies stage pushed a commit, this run is about a commit that is no longer the
   # head of its pull request. The check belongs to the run of the new commit.
+  # A verdict that an earlier run left for the same check stands for this one; see reuse.
   check:
     name: Check
-    needs: [plan, dependencies]
+    needs: [plan, dependencies, reuse]
     if: >-
       ${{ !cancelled() && needs.plan.result == 'success'
           && needs.dependencies.result != 'failure' && needs.dependencies.outputs.pushed != 'true'
+          && needs.reuse.outputs.check-reused != 'true'
           && fromJSON(needs.plan.outputs.stages).check }}
     uses: $/.github/workflows/check.yml
     permissions:
@@ -116,6 +158,65 @@ jobs:
     with:
       plan: ${{ needs.plan.outputs.config }}
       matrix: ${{ needs.plan.outputs.matrix }}
+
+  # Only a check whose every job succeeded leaves a verdict: every runner of the matrix, the
+  # reproducible build and the natives it builds. Pushes to develop and main keep it for the runs
+  # after them; a release names it in its attestation, and a tag keeps none.
+  verdict:
+    name: Record the verdict
+    needs: [plan, check]
+    if: >-
+      ${{ !cancelled() && needs.check.result == 'success' && needs.plan.outputs.fingerprint != ''
+          && (contains(fromJSON('["push-develop", "push-main", "tag"]'), fromJSON(needs.plan.outputs.config).run.event)
+              || fromJSON(needs.plan.outputs.stages).release) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      verdict: ${{ steps.verdict.outputs.verdict }}
+    steps:
+      - name: Record the verdict
+        id: verdict
+        uses: $/actions/check-verdict
+        with:
+          config: ${{ needs.plan.outputs.config }}
+          fingerprint: ${{ needs.plan.outputs.fingerprint }}
+          matrix: ${{ needs.plan.outputs.matrix }}
+          workflow-repository: ${{ job.workflow_repository }}
+          workflow-sha: ${{ job.workflow_sha }}
+          upload: ${{ startsWith(fromJSON(needs.plan.outputs.config).run.event, 'push-') }}
+
+  # A tag changes what some tasks see: the version is the tag's and no snapshot, and the newest
+  # tag is the one being released. These tasks run on every tag, whether or not the check ran.
+  tag-check:
+    name: Tag check
+    needs: plan
+    if: ${{ needs.plan.outputs.tag-check == 'true' }}
+    runs-on: ${{ fromJSON(needs.plan.outputs.config).runs-on }}
+    timeout-minutes: ${{ fromJSON(needs.plan.outputs.config).timeout.check }}
+    permissions:
+      contents: read
+    env:
+      KW_CONFIG: ${{ needs.plan.outputs.config }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up
+        uses: $/actions/setup
+        with:
+          config: ${{ env.KW_CONFIG }}
+          cache: read-only
+          tools: 'false'
+
+      - name: Run the tag tasks
+        uses: $/actions/tag-check
+        with:
+          config: ${{ env.KW_CONFIG }}
+          github-token: ${{ github.token }}
 
   security:
     name: Security
@@ -129,13 +230,16 @@ jobs:
     with:
       plan: ${{ needs.plan.outputs.config }}
 
-  # Publishing waits for the check of the same run, so a commit is verified exactly once.
+  # Publishing needs a green check: the check of this run, or the verdict of an earlier run of the
+  # same commit that reuse found. A check that did not run is no check.
   snapshot:
     name: Snapshot
-    needs: [plan, check]
+    needs: [plan, reuse, check]
     if: >-
       ${{ !cancelled() && needs.plan.result == 'success'
-          && (needs.check.result == 'success' || needs.check.result == 'skipped')
+          && (needs.check.result == 'success'
+              || (needs.check.result == 'skipped' && needs.reuse.result == 'success'
+                  && needs.reuse.outputs.check-reused == 'true'))
           && fromJSON(needs.plan.outputs.stages).snapshot }}
     uses: $/.github/workflows/snapshot.yml
     permissions:
@@ -147,12 +251,16 @@ jobs:
       MAVEN_USERNAME: ${{ secrets.MAVEN_USERNAME }}
       MAVEN_PASSWORD: ${{ secrets.MAVEN_PASSWORD }}
 
+  # A release also needs the tag tasks of a tag, and the verdict it names in its attestation.
   release:
     name: Release
-    needs: [plan, check]
+    needs: [plan, reuse, check, verdict, tag-check]
     if: >-
       ${{ !cancelled() && needs.plan.result == 'success'
-          && (needs.check.result == 'success' || needs.check.result == 'skipped')
+          && ((needs.check.result == 'success' && needs.verdict.result == 'success')
+              || (needs.check.result == 'skipped' && needs.reuse.result == 'success'
+                  && needs.reuse.outputs.check-reused == 'true'))
+          && (needs.tag-check.result == 'success' || needs.plan.outputs.tag-check != 'true')
           && fromJSON(needs.plan.outputs.stages).release }}
     uses: $/.github/workflows/release.yml
     permissions:
@@ -163,6 +271,7 @@ jobs:
     with:
       plan: ${{ needs.plan.outputs.config }}
       version: ${{ needs.plan.outputs.version }}
+      verdict: ${{ needs.reuse.outputs.verdict || needs.verdict.outputs.verdict }}
     secrets:
       MAVEN_USERNAME: ${{ secrets.MAVEN_USERNAME }}
       MAVEN_PASSWORD: ${{ secrets.MAVEN_PASSWORD }}
@@ -195,10 +304,11 @@ jobs:
       plan: ${{ needs.plan.outputs.config }}
 
   # The one status check to require. A stage that was skipped on purpose counts as passed, so a
-  # change of documentation alone still reports a result.
+  # change of documentation alone still reports a result. A snapshot or a release the plan started
+  # and that did not run, because no green check stood behind it, fails.
   gate:
     name: Pipeline
-    needs: [plan, dependencies, check, security, snapshot, release, docs, benchmark]
+    needs: [plan, dependencies, reuse, check, verdict, tag-check, security, snapshot, release, docs, benchmark]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -207,6 +317,7 @@ jobs:
       - name: Check the results
         env:
           KW_RESULTS: ${{ toJSON(needs) }}
+          KW_STAGES: ${{ needs.plan.outputs.stages || '{}' }}
         run: |
           {
             echo "### Pipeline"
@@ -216,7 +327,17 @@ jobs:
             jq --raw-output 'to_entries[] | "| \(.key) | \(.value.result) |"' <<<"$KW_RESULTS"
           } >>"$GITHUB_STEP_SUMMARY"
 
-          failed="$(jq --raw-output '[to_entries[] | select(.value.result == "failure" or .value.result == "cancelled") | .key] | join(", ")' <<<"$KW_RESULTS")"
+          # A lookup that failed leaves the check to the run, so it fails the run only when the
+          # check did not run either.
+          failed="$(jq --raw-output '
+            (.check.result // "skipped") as $check
+            | [to_entries[] | select(.value.result == "failure" or .value.result == "cancelled")
+               | select(.key != "reuse" or $check == "skipped") | .key] | join(", ")' <<<"$KW_RESULTS")"
+          if [ -z "$failed" ]; then
+            failed="$(jq --raw-output --argjson stages "$KW_STAGES" \
+              '[to_entries[] | select((.key == "snapshot" or .key == "release") and $stages[.key] == true and .value.result != "success") | .key] | join(", ")' <<<"$KW_RESULTS")"
+            if [ -n "$failed" ]; then failed="$failed, without a green check behind it"; fi
+          fi
           if [ -n "$failed" ]; then
             echo "::error::Failed: $failed."
             exit 1

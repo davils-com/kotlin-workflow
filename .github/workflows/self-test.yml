@@ -95,6 +95,87 @@ jobs:
             exit 1
           fi
 
+  # A run that finds no verdict checks itself. The fingerprint belongs to no check, so the lookup
+  # asks the real API of this repository, finds nothing that counts and has to answer false. A push
+  # to main runs the other path in the jobs above: they take the verdict that develop left.
+  reuse-fallback:
+    name: Without a verdict the check runs here
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: Look for a verdict that no run left
+        id: reuse
+        uses: $/actions/check-reuse
+        with:
+          config: '{"branches": {"develop": "develop", "main": "main"}, "check": {"reuse": {"wait-minutes": 0}}}'
+          fingerprint: '0000000000000000000000000000000000000000000000000000000000000000'
+          requirement: '{"legs": [{"name": "ubuntu-latest", "runs-on": "ubuntu-latest", "primary": true}], "reproducible": false}'
+          token: ${{ github.token }}
+          workflow-repository: ${{ job.workflow_repository }}
+          workflow-sha: ${{ job.workflow_sha }}
+
+      - name: Expect the check to run here
+        env:
+          KW_REUSED: ${{ steps.reuse.outputs.reused }}
+          KW_VERDICT: ${{ steps.reuse.outputs.verdict }}
+          KW_REASON: ${{ steps.reuse.outputs.reason }}
+        run: |
+          echo "Reason: $KW_REASON"
+          if [ "$KW_REUSED" != "false" ] || [ -n "$KW_VERDICT" ] || [ -z "$KW_REASON" ]; then
+            echo "::error::A fingerprint of no check was taken as verified."
+            exit 1
+          fi
+
+  # The tag tasks run where the build has them and are left out where it does not.
+  tag-check:
+    name: Tag tasks on the fixture
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Plan
+        id: plan
+        uses: $/actions/plan
+        with:
+          config: |
+            working-directory: fixtures/library
+            check:
+              reuse:
+                tag-tasks: [help, kotlinWorkflowNoSuchTask]
+          token: ${{ github.token }}
+
+      - name: Set up
+        uses: $/actions/setup
+        with:
+          config: ${{ steps.plan.outputs.config }}
+          cache: read-only
+          tools: 'false'
+
+      - name: Run the tag tasks
+        id: tag
+        uses: $/actions/tag-check
+        with:
+          config: ${{ steps.plan.outputs.config }}
+
+      - name: Expect help and nothing else
+        env:
+          KW_TASKS: ${{ steps.tag.outputs.tasks }}
+        run: |
+          if [ "$KW_TASKS" != '[":help"]' ]; then
+            echo "::error::The tag tasks were $KW_TASKS, expected [\":help\"]."
+            exit 1
+          fi
+
   # cmd.exe cuts off a variable of 8191 characters or more, and the resolved configuration of a
   # real project is that long. Setting up Visual Studio has to leave such a variable as it is,
   # and its clang-tidy has to be the one that reads its STL.

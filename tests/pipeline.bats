@@ -1,0 +1,136 @@
+#!/usr/bin/env bats
+
+# The conditions of pipeline.yml that decide whether a commit is published. They are evaluated as
+# GitHub would for the results of the jobs they wait for: a check that did not run is no check.
+
+load helpers
+
+workflow="$repository_root/.github/workflows/pipeline.yml"
+
+setup() {
+  setup_workspace
+}
+
+teardown() {
+  teardown_workspace
+}
+
+# runs <job> <context as JSON> prints whether the job starts.
+runs() {
+  python3 -I "$repository_root/tests/expression.py" "$(yq ".jobs.\"$1\".if" "$workflow")" "$2"
+}
+
+# context <check> <reuse> <reused> <verdict> <tag-check result> <tag-check planned> [stage]
+context() {
+  jq --null-input --compact-output \
+    --arg check "$1" --arg reuse "$2" --arg reused "$3" --arg verdict "$4" --arg tagCheck "$5" \
+    --arg tagPlanned "$6" --arg stage "${7:-release}" '
+    {results: {plan: "success", dependencies: "skipped", check: $check, reuse: $reuse,
+               verdict: $verdict, "tag-check": $tagCheck},
+     outputs: {plan: {stages: ({check: true, snapshot: ($stage == "snapshot"), release: ($stage == "release")} | tojson),
+                      "tag-check": $tagPlanned, reuse: "true", fingerprint: "f",
+                      config: ({run: {event: "tag"}} | tojson)},
+               reuse: (if $reused == "" then {} else {"check-reused": $reused} end)}}'
+}
+
+@test "a release without a check is no release" {
+  [ "$(runs release "$(context skipped skipped '' skipped success true)")" = "false" ]
+  [ "$(runs release "$(context skipped skipped '' skipped skipped false)")" = "false" ]
+  [ "$(runs snapshot "$(context skipped skipped '' skipped skipped false snapshot)")" = "false" ]
+}
+
+@test "a lookup that found nothing, or failed, is no check" {
+  [ "$(runs release "$(context skipped success false skipped success true)")" = "false" ]
+  [ "$(runs release "$(context skipped failure '' skipped success true)")" = "false" ]
+  [ "$(runs release "$(context skipped failure true skipped success true)")" = "false" ]
+  [ "$(runs snapshot "$(context skipped success false skipped skipped false snapshot)")" = "false" ]
+}
+
+@test "a failed or cancelled check is no check" {
+  [ "$(runs release "$(context failure skipped '' skipped success true)")" = "false" ]
+  [ "$(runs release "$(context cancelled skipped '' skipped success true)")" = "false" ]
+  [ "$(runs snapshot "$(context failure skipped '' skipped skipped false snapshot)")" = "false" ]
+}
+
+@test "a green check of this run releases once its verdict is recorded" {
+  [ "$(runs release "$(context success skipped '' success success true)")" = "true" ]
+  [ "$(runs release "$(context success skipped '' failure success true)")" = "false" ]
+  [ "$(runs release "$(context success skipped '' skipped success true)")" = "false" ]
+  [ "$(runs snapshot "$(context success skipped '' skipped skipped false snapshot)")" = "true" ]
+}
+
+@test "a verdict of an earlier run releases" {
+  [ "$(runs release "$(context skipped success true skipped success true)")" = "true" ]
+  [ "$(runs snapshot "$(context skipped success true skipped skipped false snapshot)")" = "true" ]
+}
+
+@test "a tag releases only after its tag tasks passed" {
+  [ "$(runs release "$(context skipped success true skipped failure true)")" = "false" ]
+  [ "$(runs release "$(context skipped success true skipped skipped true)")" = "false" ]
+  [ "$(runs release "$(context success skipped '' success failure true)")" = "false" ]
+  [ "$(runs release "$(context success skipped '' success skipped false)")" = "true" ]
+}
+
+@test "the check runs unless an earlier run verified the commit" {
+  [ "$(runs check "$(context skipped success true skipped skipped false)")" = "false" ]
+  [ "$(runs check "$(context skipped success false skipped skipped false)")" = "true" ]
+  [ "$(runs check "$(context skipped skipped '' skipped skipped false)")" = "true" ]
+  [ "$(runs check "$(context skipped failure '' skipped skipped false)")" = "true" ]
+}
+
+@test "only a green check leaves a verdict" {
+  [ "$(runs verdict "$(context success skipped '' skipped skipped false)")" = "true" ]
+  [ "$(runs verdict "$(context failure skipped '' skipped skipped false)")" = "false" ]
+  [ "$(runs verdict "$(context skipped success true skipped skipped false)")" = "false" ]
+}
+
+# gate <results as JSON> <stages as JSON> runs the script of the job Pipeline.
+gate() {
+  local script="$workspace/gate.sh"
+  yq '.jobs.gate.steps[0].run' "$workflow" >"$script"
+  KW_RESULTS="$1" KW_STAGES="$2" run bash -e "$script"
+}
+
+@test "the pipeline fails when a planned release did not run" {
+  gate '{"plan": {"result": "success"}, "check": {"result": "skipped"}, "release": {"result": "skipped"}}' \
+    '{"check": true, "release": true}'
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"release, without a green check behind it"* ]]
+}
+
+@test "the pipeline passes a release that ran and stages skipped on purpose" {
+  gate '{"plan": {"result": "success"}, "check": {"result": "skipped"}, "reuse": {"result": "success"}, "release": {"result": "success"}, "docs": {"result": "skipped"}}' \
+    '{"check": true, "release": true, "docs": false}'
+  [ "$status" -eq 0 ]
+  gate '{"plan": {"result": "success"}, "check": {"result": "skipped"}, "snapshot": {"result": "skipped"}}' \
+    '{"check": false, "snapshot": false, "docs": true}'
+  [ "$status" -eq 0 ]
+}
+
+@test "the pipeline names a failed stage first" {
+  gate '{"plan": {"result": "success"}, "check": {"result": "failure"}, "snapshot": {"result": "skipped"}}' \
+    '{"check": true, "snapshot": true}'
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Failed: check."* ]]
+}
+
+@test "a lookup that failed fails the pipeline only when the check did not run either" {
+  gate '{"plan": {"result": "success"}, "reuse": {"result": "failure"}, "check": {"result": "success"}, "verdict": {"result": "success"}, "release": {"result": "success"}}' \
+    '{"check": true, "release": true}'
+  [ "$status" -eq 0 ]
+  gate '{"plan": {"result": "success"}, "reuse": {"result": "failure"}, "check": {"result": "skipped"}, "release": {"result": "skipped"}}' \
+    '{"check": true, "release": true}'
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Failed: reuse."* ]]
+}
+
+@test "a cancelled run publishes nothing" {
+  local context
+  context="$(context success skipped '' success success true | jq --compact-output '.cancelled = true')"
+  [ "$(runs release "$context")" = "false" ]
+  [ "$(runs snapshot "$context")" = "false" ]
+}
+
+@test "a tag keeps no verdict for later runs" {
+  [ "$(yq '.jobs.verdict.steps[0].with.upload' "$workflow")" = "\${{ startsWith(fromJSON(needs.plan.outputs.config).run.event, 'push-') }}" ]
+}
