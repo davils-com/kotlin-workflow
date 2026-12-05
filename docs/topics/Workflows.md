@@ -91,33 +91,53 @@ on a developer's machine, and a project admits them with one trust rule in
 
 No CI build honours it. The setup of every job removes it first, before it exports the project's
 environment and before anything could run Gradle. The step has no switch. It works on every
-`gradle/verification-metadata.xml` of the checkout, in any letter case, the files of
-`working-directory` and of `dependencies.verification.file` included:
+`gradle/verification-metadata.xml` of the checkout, in any letter case and through symbolic
+links, on the files of `working-directory` and of `dependencies.verification.file`, and on the
+`gradle` directories above `working-directory` in which Gradle may find the root of its build: up
+to the checkout, or up to the root of the file system when `working-directory` lies outside it.
 
 1. It refuses a file that is not UTF-8: one with a NUL byte, a UTF-16 or UTF-32 byte order mark,
-   an `encoding` other than UTF-8, or bytes that do not decode.
+   an `encoding` other than UTF-8, or bytes that do not decode. It also refuses the characters
+   NEL (U+0085) and LINE SEPARATOR (U+2028), which XML 1.1 reads as line breaks.
 2. It removes the rule by its exact text and drops the line it stood on, and keeps a copy of
-   every file it changed under `RUNNER_TEMP`.
-3. It reads the file the way Gradle does, as XML without namespaces, and refuses a DOCTYPE. Each
-   `<trust>` entry is then evaluated like Gradle evaluates it: `group`, `name`, `version` and
-   `file`, an absent attribute matching anything, `regex` read like `Boolean.parseBoolean`, a
-   pattern matching the whole value. An entry passes only when one of its attributes provably
-   keeps every local build out: a group outside `com.davils`, a version without `-local-`, or a
-   file without it or of a `-javadoc.jar` or `-sources.jar` only an IDE fetches. Only a small part
+   every file it changed under `RUNNER_TEMP`. Outside a runner the copies go to a directory of
+   their own, which is removed when the step ends.
+3. It reads the file the way Gradle does, as XML without namespaces, and refuses a DOCTYPE and a
+   declaration of any XML version other than 1.0. Each `<trust>` entry is then evaluated like
+   Gradle evaluates it: `group`, `name`, `version` and `file`, an absent attribute matching
+   anything, `regex` read like `Boolean.parseBoolean`, a pattern matching the whole value. An
+   entry passes only when one of its attributes provably keeps every local build out: a group
+   outside `com.davils`, a version without `-local-`, or a file name without `-local-` or ending
+   in `-javadoc.jar` or `-sources.jar`. A file name counts only while `verify-metadata` is `true`:
+   then the metadata of a local build, which names its files, needs a signature it does not
+   have. With `verify-metadata` off, an entry that narrows only the file fails. Only a small part
    of the regular expression syntax counts as proof, the part Java and Python read alike: literal
-   characters, flat character classes, groups, lookarounds, quantifiers and alternatives.
-   Anything else, such as `\Q`, `\p{..}`, inline flags or class intersections, proves nothing. An
-   entry that relies on it fails, as does one that matches the local build
-   `com.davils:lib:1.0.0-local-SNAPSHOT`. So the exact rule's variants fail as well, whether written
-   with character references, in other letter case or as an equivalent pattern.
+   characters, flat character classes, groups, quantifiers and alternatives, and a negative
+   lookahead `(?!…)` of literal characters at the start of a pattern with no alternative at its
+   top level and no quantifier on the lookahead. Anything else, such as other lookarounds, `\Q`,
+   `\p{..}`, inline flags, nested classes or class intersections, proves nothing, and an entry
+   that relies on it fails. An entry that matches a local build such as
+   `com.davils:lib:1.0.0-local-SNAPSHOT` fails as well; this check of samples backs up the proof
+   and decides nothing on its own. So the exact rule's variants fail too, whether written with
+   character references, in other letter case or as an equivalent pattern.
 4. It refuses `org.gradle.dependency.verification` set to anything but `strict` in the
-   `gradle.properties` of a build.
+   `gradle.properties` of a build, of the directories above `working-directory`, and of the Gradle
+   user home (`GRADLE_USER_HOME`, or `~/.gradle`).
 
 The message names the file, the line and the entry. The step needs Python 3.8 or newer, and takes
-`python3`, `python` or `py`, whichever is one. The plan refuses a configuration that would switch
-dependency verification off, to lenient or to writing the metadata: `--dependency-verification`
-or `-F` other than `--dependency-verification=strict`, `--write-verification-metadata` or `-M`,
-and `org.gradle.dependency.verification` in any argument or variable.
+`python3`, `python` or `py`, whichever is one, run isolated from the environment's Python paths.
+The plan refuses a configuration that would weaken dependency verification:
+
+- `--dependency-verification` or `-F` with anything but `strict`, which may follow as the next
+  argument;
+- `--write-verification-metadata` or `-M`;
+- `org.gradle.dependency.verification` set to anything but `strict` in an argument (`-D`,
+  `--system-prop`) or anywhere in the value of a variable, nested values included, and a variable
+  named after it;
+- a Gradle user home of its own, through `-g`, `--gradle-user-home` or `GRADLE_USER_HOME`, whose
+  `gradle.properties` the setup does not read;
+- an argument file (`@file`) in `GRADLE_OPTS`, `JAVA_OPTS`, `JAVA_TOOL_OPTIONS`,
+  `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS`, which the plan cannot read.
 
 The file stays modified in the working tree of the job and is never committed. Nothing in CI
 reads it but Gradle: no step of these workflows compares the working tree with the commit, the
