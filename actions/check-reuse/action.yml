@@ -1,0 +1,57 @@
+name: Check reuse
+description: >-
+  Finds the verdict of an earlier run that checked the same commit with the same check, and
+  decides whether it stands in for the check of this run. Anything in doubt answers false.
+
+inputs:
+  config:
+    description: The resolved configuration as JSON.
+    required: true
+  fingerprint:
+    description: The fingerprint of the check of this run.
+    required: true
+  requirement:
+    description: The runners and the reproducible build a verdict has to cover, as JSON.
+    required: true
+  token:
+    description: A token that may read the Actions runs, jobs and artifacts of the repository.
+    required: true
+  workflow-repository:
+    description: The repository of kotlin-workflow of this run, job.workflow_repository.
+    required: true
+  workflow-sha:
+    description: The commit of kotlin-workflow of this run, job.workflow_sha.
+    required: true
+
+outputs:
+  reused:
+    description: true when an earlier run verified this commit, false when this run has to check.
+    value: ${{ steps.reuse.outputs.reused }}
+  run-id:
+    description: The run whose verdict stands for this one.
+    value: ${{ steps.reuse.outputs.run-id }}
+  run-url:
+    description: The address of that run.
+    value: ${{ steps.reuse.outputs.run-url }}
+  verdict:
+    description: Its verdict as JSON, empty unless reused.
+    value: ${{ steps.reuse.outputs.verdict }}
+  reason:
+    description: Why the check runs here, empty when reused.
+    value: ${{ steps.reuse.outputs.reason }}
+
+runs:
+  using: composite
+  steps:
+    - name: Look for a verdict of this commit
+      id: reuse
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        KW_ACTION_PATH: ${{ github.action_path }}
+        KW_CONFIG: ${{ inputs.config }}
+        KW_FINGERPRINT: ${{ inputs.fingerprint }}
+        KW_REQUIREMENT: ${{ inputs.requirement }}
+        KW_WORKFLOW_REPOSITORY: ${{ inputs.workflow-repository }}
+        KW_WORKFLOW_SHA: ${{ inputs.workflow-sha }}
+      run: '"$KW_ACTION_PATH/reuse.sh"'
