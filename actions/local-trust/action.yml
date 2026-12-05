@@ -1,0 +1,19 @@
+name: Local trust rule
+description: >-
+  Removes the trust rule for local builds of Kreate from the verification metadata of the checkout
+  and fails when a variant of it or other local text is left. Runs before Gradle in every job.
+
+inputs:
+  config:
+    description: The resolved configuration as JSON.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Remove the trust rule for local builds
+      shell: bash
+      env:
+        KW_ACTION_PATH: ${{ github.action_path }}
+        KW_CONFIG: ${{ inputs.config }}
+      run: '"$KW_ACTION_PATH/strip.sh"'

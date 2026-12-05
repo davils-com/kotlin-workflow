@@ -30,6 +30,14 @@ runs:
         KW_CONFIG: ${{ inputs.config }}
       run: '"$KW_ACTION_PATH/export-env.sh"'
 
+    # Before anything that could run Gradle. Not configurable: CI never trusts a local build.
+    - name: Remove the trust rule for local builds
+      shell: bash
+      env:
+        KW_ACTION_PATH: ${{ github.action_path }}
+        KW_CONFIG: ${{ inputs.config }}
+      run: '"$KW_ACTION_PATH/../local-trust/strip.sh"'
+
     - name: Set up the JDK
       uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
       with:

@@ -27,6 +27,21 @@ while IFS= read -r argument; do
   if [ -n "$argument" ]; then arguments+=("$argument"); fi
 done < <(jq --raw-output '.gradle.args[]' <<<"$KW_CONFIG")
 
+# actions/setup removed the trust rule for local builds from the verification metadata, and the
+# lock invocations run without it. Before Gradle rewrites the metadata, and before the difference
+# is taken in any case, the committed file comes back: Gradle would otherwise write the metadata
+# without the rule, and the patch would delete the rule from the repository. Gradle accepts
+# whatever it resolves while it writes the metadata, so the rule changes nothing about what that
+# invocation trusts; the pipeline of the repaired commit removes it again and verifies.
+restore_verification_metadata() {
+  git -C "$root" ls-files --modified -z -- ":(glob)**/gradle/verification-metadata.xml" \
+    "$(setting '.["working-directory"] + "/" + .dependencies.verification.file')" |
+    while IFS= read -r -d '' file; do
+      git -C "$root" checkout --quiet -- "$file"
+      echo "Restored the committed $file."
+    done
+}
+
 cd "$(setting '.["working-directory"]')"
 
 count="$(jq '.dependencies.lock.invocations | length' <<<"$KW_CONFIG")"
@@ -50,6 +65,7 @@ if [ "$(setting '.dependencies.verification.enabled')" = "true" ] && [ -f "$veri
     if [ -n "$task" ]; then tasks+=("$task"); fi
   done < <(jq --raw-output '.dependencies.verification.tasks[]' <<<"$KW_CONFIG")
   checksums="$(setting '.dependencies.verification.checksums')"
+  restore_verification_metadata
   echo "::group::./gradlew --write-verification-metadata $checksums ${tasks[*]}"
   # Gradle writes the metadata of everything it resolved even when a task fails afterwards. Whether
   # the build is sound is decided by the check that runs on the repaired commit, not here.
@@ -57,6 +73,8 @@ if [ "$(setting '.dependencies.verification.enabled')" = "true" ] && [ -f "$veri
     echo "::warning::The build failed while its checksums were recorded. The check of the new commit shows why."
   fi
   echo "::endgroup::"
+else
+  restore_verification_metadata
 fi
 
 cd "$root"
