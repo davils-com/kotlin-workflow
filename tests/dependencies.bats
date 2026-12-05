@@ -171,6 +171,20 @@ case "$*" in *write-verification*) sed -i "s|</verification-metadata>|<component
   [ ! -s "$patch" ]
 }
 
+@test "metadata that a lock invocation changed is put back before Gradle writes it anew" {
+  commit_local_rule_and_set_up
+  gradlew 'case "$*" in
+  *write-verification*) sed -i "s|</verification-metadata>|<component name=\"library\" version=\"2.0.0\"/>\n</verification-metadata>|" gradle/verification-metadata.xml ;;
+  *) echo "<verification-metadata>lock</verification-metadata>" >gradle/verification-metadata.xml ;;
+esac'
+  regenerate
+  [ "$status" -eq 0 ]
+  grep -qF -- "$local_rule" gradle/verification-metadata.xml
+  ! grep -q 'lock</verification-metadata>' gradle/verification-metadata.xml
+  grep -q '^+<component name="library" version="2.0.0"/>$' "$patch"
+  ! grep -q '^[-+].*local-SNAPSHOT' "$patch"
+}
+
 @test "only the files the setup changed are put back" {
   commit_local_rule_and_set_up
   echo "edited" >src/App.kt
