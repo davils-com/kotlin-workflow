@@ -5,6 +5,8 @@ load helpers
 setup() {
   setup_workspace
   unset KW_CONFIG KW_STAGES KW_DRY_RUN KW_CHANGED_FILES KW_CRON KW_PR_DRAFT
+  export KW_SHA=0123456789abcdef0123456789abcdef01234567 KW_REPOSITORY=davils-com/library
+  export KW_WORKFLOW_REPOSITORY=davils-com/kotlin-workflow KW_WORKFLOW_SHA=89abcdef0123456789abcdef0123456789abcdef
   export KW_CONFIG_FILE="$workspace/kotlin-workflow.yml"
 }
 
@@ -265,12 +267,13 @@ YAML
 
 @test "the stages input replaces the policy and is validated" {
   export KW_EVENT_NAME=workflow_dispatch KW_REF=refs/heads/develop KW_REF_NAME=develop
-  export KW_STAGES='release, docs'
+  export KW_STAGES='check, release, docs'
   plan
   [ "$status" -eq 0 ]
   [ "$(stage release)" = "true" ]
   [ "$(stage docs)" = "true" ]
-  [ "$(stage check)" = "false" ]
+  [ "$(stage check)" = "true" ]
+  [ "$(stage security)" = "false" ]
   : >"$GITHUB_OUTPUT"
   export KW_STAGES='deploy'
   plan
@@ -340,4 +343,202 @@ YAML
   export KW_CONFIG='dependencies: { catalog: build/versions.toml }'
   plan
   [ "$(config '.run["catalog-changed"]')" = "true" ]
+}
+
+@test "publishing without the check stage is refused" {
+  export KW_EVENT_NAME=workflow_dispatch KW_REF=refs/heads/develop KW_REF_NAME=develop
+  export KW_STAGES='release, docs'
+  plan
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"release publishes only what a check verified"* ]]
+  : >"$GITHUB_OUTPUT"
+  push_to develop
+  echo 'policy: { push-develop: { stages: [snapshot] } }' >"$KW_CONFIG_FILE"
+  export KW_STAGES=''
+  plan
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"snapshot publishes only what a check verified"* ]]
+}
+
+@test "the fingerprint is a SHA-256 of the check and stays the same from develop to the tag" {
+  push_to develop
+  plan
+  [ "$status" -eq 0 ]
+  develop="$(output_value fingerprint)"
+  [[ "$develop" =~ ^[0-9a-f]{64}$ ]]
+  : >"$GITHUB_OUTPUT"
+  push_to main
+  plan
+  [ "$(output_value fingerprint)" = "$develop" ]
+  : >"$GITHUB_OUTPUT"
+  tag 4.2.0
+  plan
+  [ "$(config '.env.CI_COMMIT_TAG')" = "4.2.0" ]
+  [ "$(output_value fingerprint)" = "$develop" ]
+}
+
+@test "the fingerprint changes with the commit, the workflow and everything the check reads" {
+  push_to develop
+  plan
+  base="$(output_value fingerprint)"
+  local change
+  for change in KW_SHA=1123456789abcdef0123456789abcdef01234567 KW_WORKFLOW_SHA=99abcdef0123456789abcdef0123456789abcdef \
+                KW_REPOSITORY=davils-com/other KW_WORKFLOW_REPOSITORY=someone/kotlin-workflow; do
+    : >"$GITHUB_OUTPUT"
+    env "$change" "$repository_root/actions/plan/plan.sh" >/dev/null
+    [ -n "$(output_value fingerprint)" ]
+    [ "$(output_value fingerprint)" != "$base" ]
+  done
+  local option
+  for option in 'check: { tasks: [check, koverVerify] }' 'env: { FLAVOUR: strict }' 'jdk: { version: "21" }' \
+                'gradle: { args: [--info] }' 'tools: { cmake: true }' 'working-directory: library' \
+                'gradle: { validate-wrappers: false }' 'gradle: { configuration-cache: false }' \
+                'check: { reproducible: { tasks: [assemble] } }' 'check: { primary-tasks: [koverXmlReport] }'; do
+    : >"$GITHUB_OUTPUT"
+    echo "$option" >"$KW_CONFIG_FILE"
+    plan
+    [ "$status" -eq 0 ]
+    [ "$(output_value fingerprint)" != "$base" ]
+  done
+}
+
+@test "the fingerprint leaves out what a verdict covers on its own and what does not change the check" {
+  push_to develop
+  plan
+  base="$(output_value fingerprint)"
+  local option
+  for option in 'policy: { push-develop: { os: [ubuntu-latest, windows-latest] } }' \
+                'check: { reproducible: { enabled: true } }' 'check: { reuse: { wait-minutes: 5 } }' \
+                'gradle: { cache-write-branches: [develop] }' 'timeout: { check: 90 }' 'release: { sign: false }' \
+                'security: { sbom: { enabled: false } }'; do
+    : >"$GITHUB_OUTPUT"
+    echo "$option" >"$KW_CONFIG_FILE"
+    plan
+    [ "$status" -eq 0 ]
+    [ "$(output_value fingerprint)" = "$base" ]
+  done
+}
+
+@test "a project that checks more on develop than on a tag still gets the same fingerprint" {
+  cat >"$KW_CONFIG_FILE" <<'YAML'
+policy:
+  push-develop:
+    os: [ubuntu-latest, windows-latest]
+    overrides: { check: { reproducible: { enabled: true } } }
+  tag:
+    os: [ubuntu-latest]
+YAML
+  push_to develop
+  plan
+  develop="$(output_value fingerprint)"
+  [ "$(output_value requirement | jq --compact-output '[.legs[]["runs-on"]]')" = '["ubuntu-latest","windows-latest"]' ]
+  [ "$(output_value requirement | jq '.reproducible')" = "true" ]
+  : >"$GITHUB_OUTPUT"
+  tag 4.2.0
+  plan
+  [ "$(output_value fingerprint)" = "$develop" ]
+  [ "$(output_value requirement | jq --compact-output '.legs')" = '[{"name":"ubuntu-latest","runs-on":"ubuntu-latest","primary":true}]' ]
+  [ "$(output_value requirement | jq '.reproducible')" = "false" ]
+}
+
+@test "a different check of one event changes its fingerprint" {
+  push_to develop
+  plan
+  develop="$(output_value fingerprint)"
+  : >"$GITHUB_OUTPUT"
+  echo 'policy: { tag: { overrides: { check: { tasks: [assemble] } } } }' >"$KW_CONFIG_FILE"
+  tag 4.2.0
+  plan
+  [ "$(output_value fingerprint)" != "$develop" ]
+}
+
+@test "only a push to main and a tag look for a verdict" {
+  local event
+  push_to main
+  plan
+  [ "$(output_value reuse)" = "true" ]
+  [ "$(output_value tag-check)" = "false" ]
+  : >"$GITHUB_OUTPUT"
+  tag 4.2.0
+  plan
+  [ "$(output_value reuse)" = "true" ]
+  [ "$(output_value tag-check)" = "true" ]
+  for event in develop feature/x; do
+    : >"$GITHUB_OUTPUT"
+    push_to "$event"
+    plan
+    [ "$(output_value reuse)" = "false" ]
+    [ "$(output_value tag-check)" = "false" ]
+  done
+  : >"$GITHUB_OUTPUT"
+  pull_request
+  plan
+  [ "$(output_value reuse)" = "false" ]
+}
+
+@test "reuse can be switched off, for every event or for one" {
+  echo 'check: { reuse: { enabled: false } }' >"$KW_CONFIG_FILE"
+  tag 4.2.0
+  plan
+  [ "$(output_value reuse)" = "false" ]
+  [ "$(output_value tag-check)" = "true" ]
+  : >"$GITHUB_OUTPUT"
+  echo 'policy: { push-main: { overrides: { check: { reuse: { enabled: false } } } } }' >"$KW_CONFIG_FILE"
+  push_to main
+  plan
+  [ "$(output_value reuse)" = "false" ]
+}
+
+@test "without the identity of the workflow there is no fingerprint and no reuse" {
+  unset KW_WORKFLOW_SHA
+  tag 4.2.0
+  plan
+  [ "$status" -eq 0 ]
+  [ -z "$(output_value fingerprint)" ]
+  [ "$(output_value reuse)" = "false" ]
+}
+
+@test "a push to main without the check stage looks for no verdict" {
+  echo 'policy: { push-main: { stages: [docs] } }' >"$KW_CONFIG_FILE"
+  push_to main
+  plan
+  [ "$(output_value reuse)" = "false" ]
+}
+
+@test "the wait for an earlier check is bounded and its job outlives it" {
+  tag 4.2.0
+  plan
+  [ "$(config '.check.reuse["wait-minutes"]')" = "30" ]
+  [ "$(config '.run["reuse-timeout"]')" = "40" ]
+  local wait
+  for wait in -1 301 1.5 '"ten"'; do
+    : >"$GITHUB_OUTPUT"
+    echo "check: { reuse: { wait-minutes: $wait } }" >"$KW_CONFIG_FILE"
+    plan
+    [ "$status" -eq 1 ]
+  done
+}
+
+@test "the tag tasks default to the tasks of Kreate that read the tag" {
+  tag 4.2.0
+  plan
+  [ "$(config '.check.reuse["tag-tasks"] | join(",")')" = "kreateChangelogCheck,kreateApiSemverCheck" ]
+}
+
+@test "a release that could not name its check is refused when the pipeline asks for it" {
+  unset KW_WORKFLOW_SHA
+  export KW_IDENTITY_REQUIRED=true
+  tag 4.2.0
+  plan
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"cannot name its kotlin-workflow"* ]]
+  : >"$GITHUB_OUTPUT"
+  push_to develop
+  plan
+  [ "$status" -eq 0 ]
+  : >"$GITHUB_OUTPUT"
+  export KW_IDENTITY_REQUIRED=false
+  tag 4.2.0
+  plan
+  [ "$status" -eq 0 ]
 }

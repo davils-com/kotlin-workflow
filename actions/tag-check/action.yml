@@ -1,0 +1,29 @@
+name: Tag check
+description: >-
+  Runs the tasks of check.reuse.tag-tasks the build has, with the version of the tag, because a
+  tag changes what they see.
+
+inputs:
+  config:
+    description: The resolved configuration as JSON.
+    required: true
+  github-token:
+    description: A token the build reads as GITHUB_TOKEN. Empty leaves it out.
+    default: ''
+
+outputs:
+  tasks:
+    description: The paths of the tasks that ran, as a JSON list.
+    value: ${{ steps.run.outputs.tasks }}
+
+runs:
+  using: composite
+  steps:
+    - name: Run the tag tasks
+      id: run
+      shell: bash
+      env:
+        KW_ACTION_PATH: ${{ github.action_path }}
+        KW_CONFIG: ${{ inputs.config }}
+        KW_GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: '"$KW_ACTION_PATH/run.sh"'

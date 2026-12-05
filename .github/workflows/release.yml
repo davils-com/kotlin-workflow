@@ -5,13 +5,15 @@ name: Release
 #   gate            the tag is on the release branch, matches the declared version, is no snapshot
 #   native          with native.runners: builds the natives of the version on a runner per platform
 #   preflight       which publications the repository does not have yet, without credentials
-#   publish         builds without secrets, uploads signed, attests provenance and SBOM
+#   publish         builds without secrets, uploads signed, attests provenance, SBOM and the check
 #   smoke           downloads the release as a consumer and verifies the attestations
-#   github-release  creates the GitHub release
+#   github-release  creates the GitHub release, which names the run that verified the commit
 #
 # A dry run rehearses everything up to the upload and changes nothing.
 #
-# The caller runs the check stage first: this workflow publishes what it is given.
+# The caller runs the check stage first: this workflow publishes what it is given. pipeline.yml
+# hands over the verdict of that check, which the release binds to its artifacts as an in-toto
+# test-result attestation and names in its summary and in the GitHub release.
 #
 # The caller grants: contents: write, id-token: write, attestations: write, pull-requests: read.
 
@@ -38,6 +40,12 @@ on:
         description: Rehearses the release without uploading anything.
         type: boolean
         default: false
+      verdict:
+        description: >-
+          The verdict of the check that verified the commit, as JSON, when pipeline.yml planned the
+          run. Empty attests no check.
+        type: string
+        default: ''
     secrets:
       MAVEN_USERNAME:
         description: The name of the repository token.
@@ -194,6 +202,7 @@ jobs:
     env:
       KW_CONFIG: ${{ inputs.plan || needs.plan.outputs.config }}
       KW_DRY_RUN: ${{ fromJSON(inputs.plan || needs.plan.outputs.config).release.dry-run }}
+      KW_VERDICT: ${{ inputs.verdict }}
     steps:
       # The whole history, as in the gate: a release guard of the build, such as kreateReleaseGuard
       # of Kreate, checks again that the tag is on origin/<release branch> before it uploads.
@@ -257,6 +266,42 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: ${{ join(fromJSON(env.KW_CONFIG).release.attest.subjects, fromJSON('"\n"')) }}
+
+      # The check that verified the commit, bound to the artifacts it verified: the run, the
+      # fingerprint of the check as a digest, and the jobs that passed.
+      - name: Describe the check
+        id: check
+        if: ${{ inputs.verdict != '' && fromJSON(env.KW_CONFIG).release.attest.check }}
+        run: |
+          predicate="$RUNNER_TEMP/kotlin-workflow-check.json"
+          jq '{
+                result: "PASSED",
+                configuration: [
+                  {name: "kotlin-workflow check", digest: {sha256: .fingerprint},
+                   uri: "https://github.com/\(.workflow.repository)/commit/\(.workflow.commit)"},
+                  {name: "commit", digest: {gitCommit: .commit},
+                   uri: "git+https://github.com/\(.repository)@\(.commit)"}
+                ],
+                url: .["run-url"],
+                passedTests: ([.legs[] | "Check (\(.name))"] + (if .reproducible then ["Reproducible build"] else [] end)),
+                warnedTests: [],
+                failedTests: []
+              }' <<<"$KW_VERDICT" >"$predicate"
+          cat "$predicate"
+          echo "predicate=$predicate" >>"$GITHUB_OUTPUT"
+          {
+            echo "### Verified by"
+            echo
+            jq --raw-output '"[Run \(.["run-id"])](\(.["run-url"])) checked `\(.commit)` with the check `\(.fingerprint)` on \([.legs[].name] | join(", "))\(if .reproducible then " and built it reproducibly" else "" end)\(if .reused then "; this run took its verdict" else "" end)."' <<<"$KW_VERDICT"
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Attest the check of the released artifacts
+        if: ${{ env.KW_DRY_RUN != 'true' && steps.check.outputs.predicate != '' }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ join(fromJSON(env.KW_CONFIG).release.attest.subjects, fromJSON('"\n"')) }}
+          predicate-type: https://in-toto.io/attestation/test-result/v0.1
+          predicate-path: ${{ steps.check.outputs.predicate }}
 
       - name: Write a CycloneDX SBOM
         if: ${{ env.KW_DRY_RUN != 'true' && fromJSON(env.KW_CONFIG).release.attest.sbom }}
@@ -329,6 +374,22 @@ jobs:
           done
           echo "Verified $found artifact(s)."
 
+      - name: Verify the check attestation of the served artifacts
+        if: ${{ inputs.verdict != '' && fromJSON(env.KW_CONFIG).release.attest.check }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KW_DIRECTORY: ${{ runner.temp }}/release
+          KW_SIGNER: ${{ job.workflow_repository }}
+        run: |
+          found=0
+          for artifact in "$KW_DIRECTORY"/*.jar "$KW_DIRECTORY"/*.klib "$KW_DIRECTORY"/*.aar "$KW_DIRECTORY"/*.war; do
+            if [ ! -e "$artifact" ]; then continue; fi
+            gh attestation verify "$artifact" --repo "$GITHUB_REPOSITORY" --signer-repo "$KW_SIGNER" \
+              --predicate-type https://in-toto.io/attestation/test-result/v0.1
+            found=$((found + 1))
+          done
+          echo "Verified the check of $found artifact(s)."
+
       - name: Set up
         if: ${{ fromJSON(env.KW_CONFIG).release.smoke.project-dir != '' }}
         uses: $/actions/setup
@@ -387,6 +448,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           KW_TAG: ${{ github.ref_name }}
           KW_VERSION: ${{ needs.gate.outputs.version }}
+          KW_VERDICT: ${{ inputs.verdict }}
         run: |
           mode="$(jq --raw-output '.release["github-release"].notes' <<<"$KW_CONFIG" | tr -d '\r')"
           directory="$(jq --raw-output '.["working-directory"]' <<<"$KW_CONFIG" | tr -d '\r')"
@@ -397,8 +459,19 @@ jobs:
             exit 0
           fi
 
+          # The run that verified the commit, so that a reader of the release can find the check.
+          verified=""
+          if [ -n "$KW_VERDICT" ]; then
+            verified="$(jq --raw-output '"**Verified by** [run \(.["run-id"])](\(.["run-url"])), check `\(.fingerprint)`."' <<<"$KW_VERDICT" | tr -d '\r')"
+          fi
+
+          body="$RUNNER_TEMP/kotlin-workflow-release-notes.md"
           if [ "$mode" = "task" ] && [ -s "$notes" ]; then
-            gh release create "$KW_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$KW_VERSION" --notes-file "$notes"
+            cp "$notes" "$body"
+            if [ -n "$verified" ]; then printf '\n%s\n' "$verified" >>"$body"; fi
+            gh release create "$KW_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$KW_VERSION" --notes-file "$body"
           else
-            gh release create "$KW_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$KW_VERSION" --generate-notes
+            # GitHub puts the generated notes after this text.
+            printf '%s\n' "$verified" >"$body"
+            gh release create "$KW_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$KW_VERSION" --notes-file "$body" --generate-notes
           fi

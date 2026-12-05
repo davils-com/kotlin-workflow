@@ -7,7 +7,7 @@ ten times a Linux minute and a Windows minute nearly twice, so the defaults lean
 |---|---|---|
 | Runners of the check | Ubuntu only | `policy.<event>.os` |
 | Reports, SARIF, coverage | on the first runner only | the order of `os` |
-| Checks per commit | one: snapshot and release wait for the check of the same run | - |
+| Checks per commit | one: a push to `main` and a tag take the verdict that `develop` left for the same commit and check, and a tag adds only its tag tasks on one Linux runner | `check.reuse` |
 | Detekt, API check, coverage | in the same Gradle invocation as the tests | `check.tasks`, `check.primary-tasks` |
 | Push and pull request of one branch | the template starts a run on push for `develop`, `main` and tags only | the `on:` block |
 | Documentation changes | skip every stage but docs | `paths.ignore` |
@@ -22,7 +22,11 @@ ten times a Linux minute and a Windows minute nearly twice, so the defaults lean
 | Native stages | kept 7 days, long enough for an approval | `retention.native` |
 | Time limit | 45 minutes for check, release and native runners, less elsewhere | `timeout` |
 
-The plan job is the only fixed cost of a run: a checkout and two scripts on Linux.
+The plan job is the only fixed cost of a run: a checkout and two scripts on Linux. A push to
+`main` and a tag add a short Linux job that looks for the verdict of the commit; while the check
+of `develop` is still running it waits, at most `check.reuse.wait-minutes`, which costs Linux
+minutes but saves the matrix. Push `main` and the tag after the check of `develop` is green and
+the wait is a few seconds.
 
 A sensible widening for a library that ships native code:
 

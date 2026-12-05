@@ -39,12 +39,46 @@
 ## What a release proves
 
 - The tag is on the release branch and equals the version the project declares.
-- Every artifact is signed, and carries a build provenance attestation and an SBOM attestation.
+- The commit passed the check: in the same run, or in an earlier run of the same commit whose
+  verdict the release took. A skipped check never lets a snapshot or a release through.
+- On a tag, the tasks that read the tag, `check.reuse.tag-tasks`, passed with its version.
+- Every artifact is signed, and carries a build provenance attestation, an SBOM attestation and
+  a test-result attestation that names the run which verified the commit and the fingerprint of
+  its check.
 - The smoke job downloads the files without credentials and verifies them:
 
 ```bash
 gh attestation verify library-1.4.0.jar --repo OWNER/PROJECT --signer-repo davils-com/kotlin-workflow
+gh attestation verify library-1.4.0.jar --repo OWNER/PROJECT --signer-repo davils-com/kotlin-workflow \
+  --predicate-type https://in-toto.io/attestation/test-result/v0.1
 ```
+
+## Why a verdict can be trusted
+
+- Only jobs of a run can add an artifact to it, but every job of the run can, including the jobs
+  that run the project's code: the runtime token of a runner lies within reach of code that runs
+  on it. The lookup therefore trusts the artifact for nothing it can ask GitHub itself:
+  - it takes runs of the same workflow file of the same repository only, pushed to `develop` or
+    `main`, of the same commit, never a pull request, a fork, a tag or a manual run, and the
+    verdict has to name that event and branch,
+  - the artifact has to have been created while the job **Record the verdict** of that run ran,
+    and that job has to have succeeded; that job starts only after every job of the check
+    succeeded and holds no secret,
+  - the jobs API has to report the check job of every runner the run asks for as successful, on
+    the labels the run asks for, and the reproducible build when it asks for one; every check job
+    of the run has to have finished, and none may have failed in its latest attempt, so a re-run
+    that failed withdraws the verdict,
+  - a failed check of the same commit in any such run contradicts every verdict,
+  - the fingerprint, which covers the commit, the commit of kotlin-workflow and every option of
+    the check, is part of the artifact's name and of its content, and both have to match,
+  - what it hands on to the release, and so to the attestation, is rebuilt from what it checked;
+    nothing of the artifact beyond the checked values reaches a summary, a release or an
+    attestation.
+- Anything it cannot establish, from an error of the API to an incomplete list, it treats as no
+  verdict: the check runs in the run itself.
+- What a tag changes for the build is not covered by a verdict of `develop`, so the tag tasks run
+  on every tag. Only those tasks see the version of the tag before a reused check publishes it;
+  see [One check per commit](Workflows.md#one-check-per-commit).
 
 The attestation is signed by the workflow that ran the build. That is this repository, so
 `--signer-repo` names it.

@@ -69,3 +69,54 @@ publish_artifact() {
 default_config() {
   yq --output-format=json '.' "$repository_root/actions/plan/defaults.yml"
 }
+
+# A stand-in for the GitHub CLI on the PATH. `gh api <endpoint>` answers with the file
+# $workspace/gh/<endpoint without its query>.answer; when the n-th call of an endpoint finds
+# <endpoint>.<n>.answer, it answers with that instead, so that a run can change between two looks. An
+# endpoint without a file fails as the API would. Every call is recorded in $workspace/gh-calls.
+fake_gh() {
+  mkdir -p "$workspace/bin" "$workspace/gh"
+  cat >"$workspace/bin/gh" <<'SCRIPT'
+#!/usr/bin/env bash
+root="$(cd "$(dirname "$0")/.." && pwd)"
+echo "$*" >>"$root/gh-calls"
+if [ "${1:-}" != "api" ]; then echo "fake gh: only api is supported" >&2; exit 2; fi
+shift
+endpoint=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --header | -H | --jq | -q | --method | -X) shift 2 ;;
+    --paginate | --slurp) shift ;;
+    -*) shift ;;
+    *) endpoint="$1"; shift ;;
+  esac
+done
+path="${endpoint%%\?*}"
+file="$root/gh/$path"
+counter="$root/gh-count/$path.count"
+mkdir -p "$(dirname "$counter")"
+count=$(( $(cat "$counter" 2>/dev/null || echo 0) + 1 ))
+echo "$count" >"$counter"
+# An <endpoint>.exit file makes the call fail with its code after it answered, as gh does on an
+# error of the API or of a later page.
+code="$(cat "$file.exit" 2>/dev/null || echo 0)"
+if [ -f "$file.$count.answer" ]; then cat "$file.$count.answer"; exit "$code"; fi
+if [ -f "$file.answer" ]; then cat "$file.answer"; exit "$code"; fi
+echo "gh: Not Found (HTTP 404)" >&2
+exit 1
+SCRIPT
+  chmod +x "$workspace/bin/gh"
+  export PATH="$workspace/bin:$PATH"
+}
+
+# gh_answer <endpoint> [call] writes the answer of an endpoint from standard input.
+gh_answer() {
+  local file="$workspace/gh/$1${2:+.$2}.answer"
+  mkdir -p "$(dirname "$file")"
+  cat >"$file"
+}
+
+# gh_calls <endpoint> counts how often an endpoint was asked.
+gh_calls() {
+  cat "$workspace/gh-count/$1.count" 2>/dev/null || echo 0
+}

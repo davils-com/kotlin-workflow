@@ -1,6 +1,7 @@
 # Merges the configuration layers, validates them against the defaults and decides what one event
 # runs. Input: null. Arguments: $defaults, $file, $inline (objects), $fileName, $eventName, $ref,
-# $refName, $cron, $draft, $stagesInput, $dryRun (strings), $changed (array of paths or null).
+# $refName, $cron, $draft, $stagesInput, $dryRun, $sha, $repository, $workflowRepository,
+# $workflowSha (strings), $changed (array of paths or null).
 
 def stage_names: ["dependencies", "check", "security", "snapshot", "release", "docs", "benchmark"];
 
@@ -100,6 +101,33 @@ def released_version($config):
   | ltrimstr($config.release.tag.prefix)
   | if $config.release.tag["allow-v"] then ltrimstr("v") else . end;
 
+# Objects with their keys sorted, at every depth, so that equal configurations print equally.
+def canonical:
+  if type == "object" then to_entries | sort_by(.key) | map(.value |= canonical) | from_entries
+  elif type == "array" then map(canonical)
+  else . end;
+
+# What a check depends on besides the runners: the commit, the workflow that checks it and every
+# option the check reads. The version a tag hands to the build is left out, because it differs from
+# the run that verified the commit; the tag-check job covers what it changes. The runners and the
+# reproducible build are compared on their own, so that a check on more runners also counts.
+def fingerprint_input($config):
+  {
+    schema: "kotlin-workflow/check-verdict/1",
+    repository: $repository,
+    commit: $sha,
+    workflow: {repository: $workflowRepository, commit: $workflowSha},
+    jdk: $config.jdk,
+    "runs-on": $config["runs-on"],
+    "working-directory": $config["working-directory"],
+    gradle: ($config.gradle | del(.["cache-write-branches"])),
+    env: ($config.env | del(.[$config.release["version-env"]])),
+    tools: $config.tools,
+    native: $config.native,
+    check: ($config.check | del(.reuse) | del(.reproducible.enabled))
+  }
+  | canonical;
+
 def os_matrix:
   to_entries
   | map(.key as $index | .value
@@ -137,7 +165,17 @@ def os_matrix:
             | (if $skippedDraft then []
                elif $filtered and $onlyIgnored and ($stagesInput | length) == 0 then ($wanted | map(select(. == "docs")))
                else $wanted end) as $stages
-            | (if $event == "tag" then released_version($merged) else "" end) as $version
+            | ([$stages[] | select(. == "snapshot" or . == "release")]) as $publishing
+            | (if ($publishing | length) > 0 and ($stages | index("check")) == null
+               then ["\($publishing | join(" and ")) publishes only what a check verified, in the same run or in an earlier run of the same commit: add the check stage"]
+               else [] end) as $stageErrors
+            | ($merged.check.reuse["wait-minutes"]) as $wait
+            | (if ($wait | type) != "number" or $wait < 0 or $wait > 300 or $wait != ($wait | floor)
+               then ["check.reuse.wait-minutes: expected a whole number from 0 to 300, got \($wait)"]
+               else [] end) as $reuseErrors
+            | if ($stageErrors + $reuseErrors | length) > 0 then {errors: ($stageErrors + $reuseErrors)}
+              else
+            (if $event == "tag" then released_version($merged) else "" end) as $version
             | (if ($merged.native.runners | length) > 0 then $merged.native.stages else [] end) as $nativeStages
             | any($nativeStages[]; . as $name | $stages | index($name) != null) as $native
             | (if (($event | startswith("push-")) and ($merged.gradle["cache-write-branches"] | index($refName) != null))
@@ -152,13 +190,25 @@ def os_matrix:
                    "cache-mode": $cacheMode,
                    "ref-name": $refName,
                    "native-stages": $nativeStages,
+                   "reuse-timeout": ($wait + 10),
                    "catalog-changed": ($changed == null
                      or ([.dependencies.catalog] + .dependencies.triggers | any(. as $path | $changed | index($path) != null)))
                  }) as $config
+            | ($policy.os | os_matrix) as $matrix
+            | ($sha != "" and $repository != "" and $workflowRepository != "" and $workflowSha != "") as $identified
             | {
                 config: $config,
                 stages: (stage_names | map({key: ., value: (. as $name | $stages | index($name) != null)}) | from_entries),
-                matrix: ($policy.os | os_matrix),
+                matrix: $matrix,
+                "fingerprint-input": (if $identified then fingerprint_input($config) else null end),
+                requirement: {
+                  legs: ($matrix | map({name, "runs-on", primary})),
+                  reproducible: $config.check.reproducible.enabled
+                },
+                reuse: ($identified and $config.check.reuse.enabled
+                        and (["push-main", "tag"] | index($event) != null)
+                        and ($stages | index("check")) != null),
+                "tag-check": ($event == "tag" and ($stages | index("release")) != null),
                 natives: (if $native then [$merged.native.runners[].platform] else [] end),
                 event: $event,
                 version: $version,
@@ -166,6 +216,7 @@ def os_matrix:
                          elif $filtered and $onlyIgnored and ($stagesInput | length) == 0 then "only ignored paths changed"
                          else "" end)
               }
+              end
           end
       end
   end
