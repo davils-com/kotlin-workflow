@@ -45,6 +45,9 @@ retention:
   # The stages of the native runners. The publishing job of a release may wait for the approval
   # of its environment, and the stages have to outlive that wait.
   native: 7
+  # The verdict of a green check, which a later run of the same commit takes instead of checking
+  # again. A release later than this checks in full.
+  verdict: 90
 
 tools:
   cmake: false
@@ -181,6 +184,21 @@ check:
     clean-tasks: [clean]
     tasks: [jar]
     artifacts: ["**/build/libs/*.jar"]
+  # A commit is checked once. A push to main and a tag take the verdict of an earlier run of the
+  # same workflow for the same commit, a push to develop or to main, when that run checked the same
+  # configuration on at least the same runners; anything in doubt checks in full. See
+  # docs/topics/Workflows.md.
+  reuse:
+    enabled: true
+    # How long to wait for the check of an earlier run that is still going, before checking here.
+    wait-minutes: 30
+    # A tag changes what some tasks see: the version is no snapshot and the newest tag is the one
+    # being released. These run on every tag, in a job of their own; a task the build does not
+    # have is left out, as the check of the tag would leave it out.
+    tag-tasks: [kreateChangelogCheck, kreateApiSemverCheck]
+    # true fails a tag whose build lacks one of tag-tasks, so that a task that went missing from
+    # the build cannot go unnoticed.
+    require-tag-tasks: false
 
 security:
   gradle:
@@ -256,6 +274,9 @@ release:
   attest:
     provenance: true
     sbom: true
+    # An in-toto test-result attestation that names the run which verified the commit, and the
+    # fingerprint of its check.
+    check: true
     subjects: ["**/build/libs/*.jar"]
   github-release:
     enabled: true

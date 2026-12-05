@@ -8,8 +8,13 @@
 #   KW_DRY_RUN        true runs the release stage without uploading
 #   KW_CHANGED_FILES  path of a file listing the changed paths, one per line; empty when unknown
 #   KW_EVENT_NAME, KW_REF, KW_REF_NAME, KW_CRON, KW_PR_DRAFT   the event that started the run
+#   KW_SHA, KW_REPOSITORY                     the commit and the repository of the run
+#   KW_WORKFLOW_REPOSITORY, KW_WORKFLOW_SHA   the repository and the commit of kotlin-workflow;
+#                                             without them there is no fingerprint and no reuse
+#   KW_IDENTITY_REQUIRED                      true refuses a release without them
 #
-# Outputs (GITHUB_OUTPUT): config, stages, matrix, event, version
+# Outputs (GITHUB_OUTPUT): config, stages, matrix, event, version, fingerprint, requirement, reuse,
+#                          tag-check
 
 set -euo pipefail
 
@@ -48,10 +53,29 @@ plan="$(jq --null-input --compact-output \
   --arg draft "${KW_PR_DRAFT:-false}" \
   --arg stagesInput "${KW_STAGES:-}" \
   --arg dryRun "${KW_DRY_RUN:-false}" \
+  --arg sha "${KW_SHA:-}" \
+  --arg repository "${KW_REPOSITORY:-}" \
+  --arg workflowRepository "${KW_WORKFLOW_REPOSITORY:-}" \
+  --arg workflowSha "${KW_WORKFLOW_SHA:-}" \
   --from-file "$here/plan.jq")"
 
 if jq --exit-status 'has("errors")' <<<"$plan" >/dev/null; then
   jq --raw-output '.errors[] | "::error::" + .' <<<"$plan"
+  exit 1
+fi
+
+# The fingerprint is the SHA-256 of the canonical JSON of what the check depends on. Empty when
+# the run cannot name its commit or its workflow, and then nothing is reused or recorded.
+fingerprint=""
+if jq --exit-status '.["fingerprint-input"] != null' <<<"$plan" >/dev/null; then
+  fingerprint="$(jq --compact-output --join-output '.["fingerprint-input"]' <<<"$plan" | sha256sum | cut -d ' ' -f 1)"
+fi
+reuse="$(jq --raw-output '.reuse' <<<"$plan")"
+if [ -z "$fingerprint" ]; then reuse=false; fi
+
+if [ "${KW_IDENTITY_REQUIRED:-false}" = "true" ] && [ -z "$fingerprint" ] \
+   && jq --exit-status '.stages.release' <<<"$plan" >/dev/null; then
+  echo "::error::The run cannot name its kotlin-workflow (job.workflow_repository and job.workflow_sha are empty), so a release could not name the check that verified it."
   exit 1
 fi
 
@@ -62,6 +86,10 @@ output="${GITHUB_OUTPUT:-/dev/stdout}"
   echo "matrix=$(jq --compact-output '.matrix' <<<"$plan")"
   echo "event=$(jq --raw-output '.event' <<<"$plan")"
   echo "version=$(jq --raw-output '.version' <<<"$plan")"
+  echo "fingerprint=$fingerprint"
+  echo "requirement=$(jq --compact-output '.requirement' <<<"$plan")"
+  echo "reuse=$reuse"
+  echo "tag-check=$(jq --raw-output '.["tag-check"]' <<<"$plan")"
 } >>"$output"
 
 summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
@@ -79,6 +107,8 @@ summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
   echo "| Gradle cache | $(jq --raw-output '.config.run["cache-mode"]' <<<"$plan") |"
   version="$(jq --raw-output '.version' <<<"$plan")"
   if [ -n "$version" ]; then echo "| Version | \`$version\` |"; fi
+  if [ -n "$fingerprint" ]; then echo "| Check fingerprint | \`$fingerprint\` |"; fi
+  if [ "$reuse" = "true" ]; then echo "| Check | taken from an earlier run of this commit if one verified it, otherwise run here |"; fi
   reason="$(jq --raw-output '.reason' <<<"$plan")"
   if [ -n "$reason" ]; then echo "| Skipped because | $reason |"; fi
 } >>"$summary"

@@ -17,6 +17,19 @@ inputs:
   token:
     description: A token that may read the repository and its pull requests.
     required: true
+  workflow-repository:
+    description: >-
+      The repository of the workflow that runs the check, job.workflow_repository. With
+      workflow-sha it makes the fingerprint of the check; without them nothing is reused.
+    default: ''
+  workflow-sha:
+    description: The commit of the workflow that runs the check, job.workflow_sha.
+    default: ''
+  identity-required:
+    description: >-
+      true refuses a release when workflow-repository or workflow-sha is empty, because the
+      release could not name the check that verified it.
+    default: 'false'
 
 outputs:
   config:
@@ -34,6 +47,18 @@ outputs:
   version:
     description: The version a tag releases, empty for every other event.
     value: ${{ steps.plan.outputs.version }}
+  fingerprint:
+    description: The SHA-256 of what the check depends on, empty without workflow-repository and workflow-sha.
+    value: ${{ steps.plan.outputs.fingerprint }}
+  requirement:
+    description: The runners and the reproducible build a verdict has to cover, as JSON.
+    value: ${{ steps.plan.outputs.requirement }}
+  reuse:
+    description: true when the run may take the verdict of an earlier run of the same commit.
+    value: ${{ steps.plan.outputs.reuse }}
+  tag-check:
+    description: true when a tag is released and the tag tasks run.
+    value: ${{ steps.plan.outputs.tag-check }}
 
 runs:
   using: composite
@@ -67,4 +92,9 @@ runs:
         KW_REF_NAME: ${{ github.ref_name }}
         KW_CRON: ${{ github.event.schedule }}
         KW_PR_DRAFT: ${{ github.event.pull_request.draft }}
+        KW_SHA: ${{ github.sha }}
+        KW_REPOSITORY: ${{ github.repository }}
+        KW_WORKFLOW_REPOSITORY: ${{ inputs.workflow-repository }}
+        KW_WORKFLOW_SHA: ${{ inputs.workflow-sha }}
+        KW_IDENTITY_REQUIRED: ${{ inputs.identity-required }}
       run: '"$KW_ACTION_PATH/plan.sh"'
