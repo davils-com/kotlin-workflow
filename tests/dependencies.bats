@@ -4,6 +4,8 @@ load helpers
 
 setup() {
   setup_workspace
+  export RUNNER_TEMP="$workspace/runner-temp"
+  mkdir -p "$RUNNER_TEMP"
   git init --quiet --bare --initial-branch=main origin
   git clone --quiet origin checkout 2>/dev/null
   cd checkout
@@ -89,6 +91,108 @@ apply() {
   [ "$status" -eq 0 ]
   [ "$(output_value changed)" = "true" ]
   [[ "$output" == *"The build failed while its checksums were recorded"* ]]
+}
+
+local_rule='<trust group="^com[.]davils($|([.].*))" version=".*-local-SNAPSHOT" regex="true" reason="Builds installed by kreateLocalPublish are unsigned and exist on this machine only. Every other com.davils artifact is verified by its signature."/>'
+
+# Commits verification metadata that carries the trust rule for local builds, and removes the rule
+# from the working tree as actions/setup does.
+commit_local_rule_and_set_up() {
+  git checkout --quiet main
+  printf '<verification-metadata>\n<trusted-artifacts>\n%s\n</trusted-artifacts>\n</verification-metadata>\n' "$local_rule" >gradle/verification-metadata.xml
+  git commit --quiet -am "build: trust local builds"
+  git push --quiet origin HEAD:main
+  git checkout --quiet dependabot/gradle/library-2.0.0
+  git merge --quiet --no-edit main
+  head_sha="$(git rev-parse HEAD)"
+  KW_CONFIG="$config" "$repository_root/actions/local-trust/strip.sh" >/dev/null
+  ! grep -q -- -local-SNAPSHOT gradle/verification-metadata.xml
+}
+
+# A Gradle that records whether each invocation saw the rule, and adds a checksum to the metadata
+# when it writes it, keeping everything else as Gradle does.
+gradlew_seeing_the_rule() {
+  gradlew 'if grep -q -- -local-SNAPSHOT gradle/verification-metadata.xml; then echo "with: $*"; else echo "without: $*"; fi >>"$(dirname "$0")/../rule-seen"
+case "$*" in *write-verification*) sed -i "s|</verification-metadata>|<component name=\"library\" version=\"2.0.0\"/>\n</verification-metadata>|" gradle/verification-metadata.xml ;; esac'
+}
+
+@test "regenerating keeps the trust rule for local builds in the committed metadata" {
+  commit_local_rule_and_set_up
+  gradlew_seeing_the_rule
+  regenerate
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Restored the committed "*"/gradle/verification-metadata.xml."* ]]
+  [ "$(output_value changed)" = "true" ]
+  grep -q '^+<component name="library" version="2.0.0"/>$' "$patch"
+  ! grep -q '^-.*local-SNAPSHOT' "$patch"
+  ! grep -q '^+.*local-SNAPSHOT' "$patch"
+}
+
+@test "the lock invocations run without the rule, and only the writing of the metadata sees it" {
+  commit_local_rule_and_set_up
+  gradlew_seeing_the_rule
+  regenerate
+  [ "$status" -eq 0 ]
+  [ "$(sed -n 1p "$workspace/rule-seen")" = "without: resolveAndLock --write-locks --stacktrace --no-configuration-cache" ]
+  [ "$(sed -n 2p "$workspace/rule-seen")" = "with: --write-verification-metadata sha256 check --stacktrace --no-configuration-cache" ]
+}
+
+@test "without the verification step the removal of the rule is not part of the patch either" {
+  config="$(jq --compact-output '.dependencies.verification.enabled = false' <<<"$config")"
+  commit_local_rule_and_set_up
+  gradlew 'echo new-lock >app/gradle.lockfile'
+  regenerate
+  [ "$status" -eq 0 ]
+  [ "$(output_value changed)" = "true" ]
+  ! grep -q "gradle/verification-metadata.xml" "$patch"
+  grep -qF -- "$local_rule" gradle/verification-metadata.xml
+}
+
+@test "an empty verification file setting puts back the metadata only, not the regenerated lock files" {
+  config="$(jq --compact-output '.dependencies.verification.file = ""' <<<"$config")"
+  commit_local_rule_and_set_up
+  gradlew 'echo new-lock >app/gradle.lockfile'
+  regenerate
+  [ "$status" -eq 0 ]
+  [ "$(output_value changed)" = "true" ]
+  [ "$(cat app/gradle.lockfile)" = "new-lock" ]
+  grep -q '^+new-lock$' "$patch"
+  ! grep -q "gradle/verification-metadata.xml" "$patch"
+  grep -qF -- "$local_rule" gradle/verification-metadata.xml
+}
+
+@test "metadata that a lock invocation changed after the rule was removed fails the regeneration" {
+  config="$(jq --compact-output '.dependencies.verification.enabled = false' <<<"$config")"
+  commit_local_rule_and_set_up
+  gradlew 'echo new-lock >app/gradle.lockfile; echo "<verification-metadata>new</verification-metadata>" >gradle/verification-metadata.xml'
+  regenerate
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"changed after the trust rule was removed"* ]]
+  [ ! -s "$patch" ]
+}
+
+@test "metadata that a lock invocation changed is put back before Gradle writes it anew" {
+  commit_local_rule_and_set_up
+  gradlew 'case "$*" in
+  *write-verification*) sed -i "s|</verification-metadata>|<component name=\"library\" version=\"2.0.0\"/>\n</verification-metadata>|" gradle/verification-metadata.xml ;;
+  *) echo "<verification-metadata>lock</verification-metadata>" >gradle/verification-metadata.xml ;;
+esac'
+  regenerate
+  [ "$status" -eq 0 ]
+  grep -qF -- "$local_rule" gradle/verification-metadata.xml
+  ! grep -q 'lock</verification-metadata>' gradle/verification-metadata.xml
+  grep -q '^+<component name="library" version="2.0.0"/>$' "$patch"
+  ! grep -q '^[-+].*local-SNAPSHOT' "$patch"
+}
+
+@test "only the files the setup changed are put back" {
+  commit_local_rule_and_set_up
+  echo "edited" >src/App.kt
+  gradlew_seeing_the_rule
+  regenerate
+  [ "$status" -eq 0 ]
+  [ "$(cat src/App.kt)" = "edited" ]
+  [ "$(jq 'length' "$RUNNER_TEMP/kotlin-workflow-local-trust/manifest.json")" = "1" ]
 }
 
 @test "a checked patch is committed and pushed to the branch of the pull request" {

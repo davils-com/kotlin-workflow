@@ -83,6 +83,43 @@ gh attestation verify library-1.4.0.jar --repo OWNER/PROJECT --signer-repo davil
 The attestation is signed by the workflow that ran the build. That is this repository, so
 `--signer-repo` names it.
 
+## Why CI never trusts a local build
+
+Kreate's local development mode publishes unsigned builds with the version
+`X.Y.Z-local-SNAPSHOT` into a repository on the developer's machine, and a project commits one
+trust rule into `gradle/verification-metadata.xml` so that Gradle accepts them there without a
+signature. In CI no such build exists. If the rule held there, a remote that served an unsigned
+`-local-SNAPSHOT` would be trusted on every path Kreate cannot keep such versions from: the build
+script dependencies of a settings script, detached configurations, a build without Kreate's
+settings plugin.
+
+So the setup of every job removes the rule by its exact text before Gradle can run, and then
+refuses any `<trust>` entry it cannot prove keeps every local build out, evaluated like Gradle
+evaluates it: a variant would survive the removal, so it is refused instead of trusted. It
+refuses files that are not UTF-8, not XML 1.0 or declare a DOCTYPE, and a `gradle.properties` of
+the build or of the Gradle user home that switches dependency verification off; the plan refuses
+the same in the configuration's arguments and variables. The step has no switch, and the
+configuration cannot turn it off. See
+[The trust rule for local builds](Workflows.md#the-trust-rule-for-local-builds).
+
+What kotlin-workflow checks is narrow. Every `<trust>` entry in the verification metadata files
+the setup finds is either the exact rule, which is removed, or provably closed to artifacts of
+`com.davils` with a `-local-SNAPSHOT` version; and the arguments and variables of the
+configuration, and the `gradle.properties` files the setup reads, keep dependency verification
+strict. Nothing beyond that is checked. A build script, an init script, a plugin or a file the
+setup does not read can still weaken verification, and a project that deletes its verification
+metadata, or never had any, builds without dependency verification; these workflows accept that.
+That every other `com.davils` artifact is verified by its signature is the policy Kreate enforces
+for the builds that adopt it, through the verification metadata the project commits; it is not
+something these workflows check.
+
+The one job that rewrites the file, the regeneration of the checksums for Dependabot, puts the
+committed file back right before Gradle writes the metadata, so that the rule is not deleted from
+the repository. It puts back only the files the setup changed, and fails when one of them changed
+since in a way Gradle does not write anew. That invocation accepts whatever it resolves anyway,
+holds no secret and may not write; what it produces is a patch of lock files and verification
+metadata, and the pipeline of the repaired commit removes the rule again and verifies.
+
 ## How the workflows are written
 
 - `permissions: {}` at the top of every workflow, and per job only what it needs.

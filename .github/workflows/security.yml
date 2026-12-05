@@ -238,6 +238,12 @@ jobs:
           distribution: ${{ fromJSON(env.KW_CONFIG).jdk.distribution }}
           java-version: ${{ fromJSON(env.KW_CONFIG).jdk.version }}
 
+      # This job runs Gradle without actions/setup, so it removes the rule itself.
+      - name: Remove the trust rule for local builds
+        uses: $/actions/local-trust
+        with:
+          config: ${{ env.KW_CONFIG }}
+
       - name: Submit the dependency graph
         uses: gradle/actions/dependency-submission@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:

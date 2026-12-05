@@ -23,6 +23,15 @@ inputs:
 runs:
   using: composite
   steps:
+    # First, before the environment of the project is exported and before anything could run
+    # Gradle. Not configurable: CI never trusts a local build.
+    - name: Remove the trust rule for local builds
+      shell: bash
+      env:
+        KW_ACTION_PATH: ${{ github.action_path }}
+        KW_CONFIG: ${{ inputs.config }}
+      run: '"$KW_ACTION_PATH/../local-trust/strip.sh"'
+
     - name: Export the environment
       shell: bash
       env:

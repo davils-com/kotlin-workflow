@@ -6,6 +6,8 @@ setup_workspace() {
   workspace="$(mktemp -d)"
   export GITHUB_OUTPUT="$workspace/output"
   export GITHUB_STEP_SUMMARY="$workspace/summary"
+  # The gradle.properties of the Gradle user home is read too, so not the one of this machine.
+  export GRADLE_USER_HOME="$workspace/gradle-home"
   : >"$GITHUB_OUTPUT"
   : >"$GITHUB_STEP_SUMMARY"
   cd "$workspace"

@@ -161,6 +161,20 @@ jobs:
           cache: read-only
           tools: 'false'
 
+      # The setup walked the whole checkout, not only the working directory.
+      - name: Expect the trust rule for local builds removed from the other fixture
+        run: |
+          file=fixtures/local-trust/gradle/verification-metadata.xml
+          if grep --quiet --fixed-strings -- '-local-SNAPSHOT' "$file"; then
+            echo "::error::The setup left the trust rule for local builds in $file."
+            exit 1
+          fi
+          if ! grep --quiet --fixed-strings -- '<trust file=".*-javadoc[.]jar"' "$file"; then
+            echo "::error::The setup removed more than the trust rule for local builds from $file."
+            exit 1
+          fi
+          echo "The setup removed the trust rule for local builds and kept the rest of $file."
+
       - name: Run the tag tasks
         id: tag
         uses: $/actions/tag-check

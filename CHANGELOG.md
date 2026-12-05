@@ -5,6 +5,41 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.2.1 - 2026-12-05
+
+### Security
+
+- **CI never trusts a local build of Kreate.** Kreate 5.7.0 lets a developer build Davils
+  libraries locally as unsigned `X.Y.Z-local-SNAPSHOT` versions, which a project admits with one
+  trust rule in `gradle/verification-metadata.xml`. CI honoured that rule as well, so a remote that
+  served an unsigned `-local-SNAPSHOT` would have been trusted on the paths Kreate cannot exclude.
+  As its first step, before the project's environment and before anything could run Gradle, the
+  setup now removes the rule by its exact text from every `gradle/verification-metadata.xml` of the
+  checkout, found in any letter case and through symbolic links, and from those in the
+  directories above `working-directory` where Gradle may find the root of its build. It then reads
+  each file as Gradle does and fails the job when a `<trust>` entry is not provably closed to
+  every local build: a variant of the rule, whether written with character references, in other
+  letter case or as an equivalent pattern, as well as a pattern in syntax Java and Python read
+  differently. A negative lookahead counts as proof only at the start of a pattern, with literal
+  content, no alternative beside it and no quantifier on it. A file name counts only while
+  `verify-metadata` is `true`. A check against sample local builds backs up the proof and decides
+  nothing on its own. The step refuses a file that is not UTF-8, declares an XML version other
+  than 1.0 or a DOCTYPE, or contains NEL or LINE SEPARATOR, and a `gradle.properties` of the
+  build, of the directories above it or of the Gradle user home that switches dependency
+  verification off. It has no switch and needs Python 3.8 or newer, which it runs isolated from
+  the environment's Python paths. Outside a runner it keeps its copies in a directory of its own
+  and removes it afterwards. The Dependency graph job and the preflight of a release remove the
+  rule through the new action `actions/local-trust`, and the regeneration of the checksums for
+  Dependabot puts back exactly the files the setup changed before Gradle writes the metadata, so
+  the patch it commits keeps the rule.
+- **The plan refuses a configuration that weakens dependency verification.**
+  `--dependency-verification` or `-F` with anything but `strict`, `--write-verification-metadata`
+  or `-M`, `org.gradle.dependency.verification` set to anything but `strict` in an argument or
+  anywhere in a variable, nested values included, a Gradle user home of its own (`-g`,
+  `--gradle-user-home`, `GRADLE_USER_HOME`), and an argument file in `GRADLE_OPTS` or the Java
+  option variables fail the plan. `-F strict`, `--system-prop=org.gradle.dependency.verification=strict`
+  and variables such as `CFLAGS=-MD` pass.
+
 ## 1.2.0 - 2026-12-05
 
 ### Added
