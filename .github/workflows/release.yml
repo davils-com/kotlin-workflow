@@ -143,6 +143,12 @@ jobs:
         with:
           persist-credentials: false
 
+      # The setup runs only for the discovery through Gradle; the rule goes whatever runs below.
+      - name: Remove the trust rule for local builds
+        uses: $/actions/local-trust
+        with:
+          config: ${{ env.KW_CONFIG }}
+
       - name: Set up
         if: ${{ fromJSON(env.KW_CONFIG).release.publications.discovery == 'auto' }}
         uses: $/actions/setup
