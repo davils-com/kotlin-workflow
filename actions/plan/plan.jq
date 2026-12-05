@@ -9,13 +9,57 @@ def native_platforms: ["linux", "windows", "macos"] | map(. as $os | ["x86_64", 
 
 def native_stage_names: ["check", "snapshot", "release"];
 
-# Whether a string of the configuration, a Gradle argument or a variable, would make Gradle verify
-# dependencies leniently, not at all, or only write the metadata: --dependency-verification (-F),
-# --write-verification-metadata (-M), and the Gradle property org.gradle.dependency.verification.
-# Only the strict forms pass; CI verifies strictly whatever the project's own build says.
-def verification_switch:
-  (. != "--dependency-verification=strict" and . != "-Dorg.gradle.dependency.verification=strict")
-  and (test("^(--dependency-v|--write-v|-[FM])") or test("dependency[._-]?verification"; "i"));
+# Dependency verification stays strict in CI, whatever a project's configuration says. Gradle
+# turns it off, to lenient or to writing through --dependency-verification (-F),
+# --write-verification-metadata (-M), the Gradle property org.gradle.dependency.verification, and
+# the gradle.properties of a Gradle user home other than the runner's (-g, GRADLE_USER_HOME).
+
+# Why one argument, followed by $next, weakens the verification, or null.
+def argument_problem($next):
+  if startswith("--dependency-v") then
+    (if . == "--dependency-verification=strict" or (. == "--dependency-verification" and $next == "strict") then null
+     else "switches dependency verification off or to lenient; write it as --dependency-verification=strict or leave it out" end)
+  elif . == "-F" then
+    (if $next == "strict" then null else "switches dependency verification off or to lenient; write it as -F strict or leave it out" end)
+  elif startswith("-F") then
+    (if . == "-Fstrict" then null else "switches dependency verification off or to lenient; write it as -F strict or leave it out" end)
+  elif startswith("--write-v") or startswith("-M") then "writes the verification metadata instead of verifying against it"
+  elif . == "-g" or startswith("--gradle-user-h") or (startswith("-g") and length > 2) then
+    "moves the Gradle user home, whose gradle.properties could switch dependency verification off"
+  elif test("dependency[._-]?verification"; "i") then
+    (if test("^(-D|--system-prop=)?org[.]gradle[.]dependency[.]verification=strict$") then null
+     else "sets dependency verification; only org.gradle.dependency.verification=strict passes" end)
+  else null end;
+
+# Every string outside env is a Gradle argument or a task, or harmless as one; a string in a list
+# is read together with the one after it.
+def argument_problems:
+  . as $config
+  | [paths(type == "string") as $path
+     | select(($path | map(select(. == "env")) | length) == 0)
+     | ($config | getpath($path)) as $argument
+     | (if ($path[-1] | type) == "number" then ($config | getpath($path[:-1]))[$path[-1] + 1] else null end) as $next
+     | ($argument | argument_problem($next)) as $problem
+     | select($problem != null)
+     | "\($path | map(tostring) | join(".")): '\($argument)' \($problem)"];
+
+def java_option_variables: ["GRADLE_OPTS", "JAVA_OPTS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"];
+
+# A variable reaches Gradle as its value turned into a string, nested keys included. Every env of
+# the configuration counts, those of the policy's overrides too.
+def environment_problems:
+  . as $config
+  | [paths(type == "object") as $path
+     | select(($path | length) > 0 and $path[-1] == "env")
+     | ($path | map(tostring) | join(".")) as $where
+     | $config | getpath($path) | to_entries[]
+     | .key as $name | (.value | tostring) as $value | ($name | ascii_upcase) as $upper
+     | (if ($name | test("dependency[._-]?verification"; "i")) then "\($where).\($name): a variable about dependency verification; leave it out" else empty end),
+       (if $upper == "GRADLE_USER_HOME" then "\($where).\($name): moves the Gradle user home, whose gradle.properties could switch dependency verification off" else empty end),
+       (if ($value | gsub("-Dorg[.]gradle[.]dependency[.]verification=strict"; "") | test("dependency[._-]?verification"; "i"))
+        then "\($where).\($name): sets dependency verification; only -Dorg.gradle.dependency.verification=strict passes" else empty end),
+       (if (java_option_variables | index($upper)) != null and ($value | test("(^|\\s)@"))
+        then "\($where).\($name): reads Java options from an argument file, which CI cannot check" else empty end)];
 
 # The runners of the native stage are a list of objects the defaults cannot describe, so they are
 # checked here, after every layer is merged.
@@ -181,11 +225,7 @@ def os_matrix:
             | (if ($wait | type) != "number" or $wait < 0 or $wait > 300 or $wait != ($wait | floor)
                then ["check.reuse.wait-minutes: expected a whole number from 0 to 300, got \($wait)"]
                else [] end) as $reuseErrors
-            | ([$merged | paths(type == "string") as $path | ($merged | getpath($path)) as $value
-                | select($value | verification_switch)
-                | "\($path | map(tostring) | join(".")): '\($value)' switches dependency verification off, to lenient or to writing; CI verifies strictly, so leave it out or write it as --dependency-verification=strict"]
-               + [$merged.env | keys[] | select(test("dependency[._-]?verification"; "i"))
-                  | "env.\(.): a variable about dependency verification; CI verifies strictly, so leave it out"]) as $verificationErrors
+            | (($merged | argument_problems) + ($merged | environment_problems)) as $verificationErrors
             | if ($stageErrors + $reuseErrors + $verificationErrors | length) > 0 then {errors: ($stageErrors + $reuseErrors + $verificationErrors)}
               else
             (if $event == "tag" then released_version($merged) else "" end) as $version

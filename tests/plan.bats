@@ -557,11 +557,27 @@ YAML
     'env: { GRADLE_OPTS: "-Dorg.gradle.dependency.verification=lenient" }' \
     'env: { ORG_GRADLE_DEPENDENCY_VERIFICATION: "off" }' \
     'check: { invocations: [["integrationTest", "--dependency-verification=off"]] }' \
-    'policy: { push-develop: { overrides: { gradle: { args: ["--dependency-verification=lenient"] } } } }'; do
+    'policy: { push-develop: { overrides: { gradle: { args: ["--dependency-verification=lenient"] } } } }' \
+    'gradle: { args: ["-F"] }' \
+    'gradle: { args: ["--dependency-verification"] }' \
+    'gradle: { args: ["--system-prop=org.gradle.dependency.verification=lenient"] }' \
+    'gradle: { args: ["--system-prop", "org.gradle.dependency.verification=off"] }' \
+    'gradle: { args: ["-g", "/tmp/elsewhere"] }' \
+    'gradle: { args: ["-g/tmp/elsewhere"] }' \
+    'gradle: { args: ["--gradle-user-home=/tmp/elsewhere"] }' \
+    'env: { GRADLE_USER_HOME: "/tmp/elsewhere" }' \
+    'env: { GRADLE_OPTS: "@/tmp/options" }' \
+    'env: { JAVA_TOOL_OPTIONS: "-Xmx1g @options.txt" }' \
+    'env: { JDK_JAVA_OPTIONS: "@options.txt" }' \
+    'env: { GRADLE_OPTS: "-Dorg.gradle.dependency.verification=strict -Dorg.gradle.dependency.verification=off" }' \
+    'env: { SETTINGS: { "org.gradle.dependency.verification": "off" } }' \
+    'env: { SETTINGS: ["-Dorg.gradle.dependency.verification=lenient"] }' \
+    'policy: { push-develop: { overrides: { env: { GRADLE_OPTS: "-Dorg.gradle.dependency.verification=off" } } } }' \
+    'policy: { push-develop: { overrides: { env: { GRADLE_USER_HOME: "/tmp/elsewhere" } } } }'; do
     : >"$GITHUB_OUTPUT"
     echo "$setting" >"$KW_CONFIG_FILE"
     plan
-    if [ "$status" -ne 1 ] || [[ "$output" != *"dependency verification"* ]]; then
+    if [ "$status" -ne 1 ] || [[ "$output" != *"::error::"*@(verification|user home|argument file)* ]]; then
       echo "not refused: $setting"
       echo "$output"
       return 1
@@ -571,7 +587,20 @@ YAML
 
 @test "the strict forms of dependency verification pass" {
   push_to develop
-  echo 'gradle: { args: ["--stacktrace", "--dependency-verification=strict", "-Dorg.gradle.dependency.verification=strict"] }' >"$KW_CONFIG_FILE"
-  plan
-  [ "$status" -eq 0 ]
+  local setting
+  for setting in \
+    'gradle: { args: ["--stacktrace", "--dependency-verification=strict", "-Dorg.gradle.dependency.verification=strict"] }' \
+    'gradle: { args: ["-F", "strict", "-Fstrict", "--dependency-verification", "strict"] }' \
+    'gradle: { args: ["--system-prop=org.gradle.dependency.verification=strict", "--system-prop", "org.gradle.dependency.verification=strict"] }' \
+    'check: { invocations: [["test", "-F", "strict"]] }' \
+    'env: { CFLAGS: "-MD -F/opt/frameworks", GRADLE_OPTS: "-Xmx2g -Dorg.gradle.dependency.verification=strict", NOTE: "mail@example.com" }'; do
+    : >"$GITHUB_OUTPUT"
+    echo "$setting" >"$KW_CONFIG_FILE"
+    plan
+    if [ "$status" -ne 0 ]; then
+      echo "refused: $setting"
+      echo "$output"
+      return 1
+    fi
+  done
 }
