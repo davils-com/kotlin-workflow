@@ -372,6 +372,54 @@ except local_trust.Unknown:
   [ -z "$(find "$workspace" -maxdepth 1 -name 'loaded-*')" ]
 }
 
+@test "a processing instruction that the removal of the rule ends early is refused" {
+  local loose="${rule/<trust group=/<trust  group=}"
+  local victim='<trust group="com.davils" name="victim2" version="1.0.0"/>'
+  # Before the removal the instruction hides the entry and a variant of the rule; after it, the
+  # entry is real and the variant sits in a comment.
+  metadata gradle/verification-metadata.xml "<?k a?$rule>$victim<!--?>$loose -->"
+  strip
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"processing instruction <?k ...?>"* ]]
+  # The other way round, the variant of the rule comes to light.
+  metadata gradle/verification-metadata.xml "<?k a?$rule>$loose<!--?> -->"
+  strip
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"processing instruction"* ]]
+}
+
+@test "a processing instruction is refused even where it hides nothing" {
+  metadata gradle/verification-metadata.xml '<?k harmless?>'
+  strip
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"processing instruction <?k ...?>"* ]]
+  metadata gradle/verification-metadata.xml "$rule" '<?xml-stylesheet href="a.xsl"?>'
+  strip
+  [ "$status" -eq 1 ]
+}
+
+@test "the file without the rule reads as before but for the rule's entries" {
+  local victim='<trust group="com.davils" name="victim2" version="1.0.0"/>'
+  # A comment that the removal of the rule closes early reveals the entry after it.
+  metadata gradle/verification-metadata.xml "<!-- -$rule-> $victim -->"
+  strip
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"changes more of the file than the rule's entries"* ]]
+  # The same entry written openly passes, and so does the rule's text inside a comment, whose
+  # removal changes nothing Gradle reads.
+  metadata gradle/verification-metadata.xml "$victim" "<!-- $rule -->" "$rule"
+  strip
+  [ "$status" -eq 0 ]
+  [ "$(grep -c 'victim2' gradle/verification-metadata.xml)" = "1" ]
+  # Only the elements the removal takes out are left out of the comparison: a copy of the rule in
+  # other spacing stays, reads as before, and is refused as what it is.
+  metadata gradle/verification-metadata.xml "$rule" "${rule/<trust group=/<trust  group=}"
+  strip
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"admits a local build"* ]]
+  [[ "$output" != *"changes more of the file"* ]]
+}
+
 @test "a refused entry is named with its file and line" {
   metadata gradle/verification-metadata.xml '<trust group="com.davils" version=".*-local-.*" regex="true"/>'
   strip

@@ -8,8 +8,9 @@ trusted without a signature.
     strip    removes the rule by its exact text from every gradle/verification-metadata.xml of a
              checkout, keeps a copy of each file it changed, and then reads every file the way
              Gradle does: it fails when a <trust> entry still admits a local build, when a file is
-             not UTF-8, declares a DOCTYPE or cannot be read, and when gradle.properties switches
-             dependency verification off.
+             not UTF-8, declares a DOCTYPE, contains a processing instruction or cannot be read,
+             when a file without the rule reads differently from before apart from the rule's
+             entries, and when gradle.properties switches dependency verification off.
     restore  puts back the files strip changed, for the one job that rewrites them.
 
 Run with python -I. Exit status 0 when everything holds, 1 when something does not, 2 on misuse.
@@ -450,15 +451,29 @@ def strip_rule(data):
     return b"".join(kept), removed
 
 
+class Metadata:
+    """What Gradle reads of a verification metadata file."""
+
+    def __init__(self, entries, verified, events):
+        # Every <trust> element as (line, attributes).
+        self.entries = entries
+        # Whether Gradle verifies the metadata of artifacts.
+        self.verified = verified
+        # Elements and text in order, as (event, byte offset): what Gradle reads of the file.
+        self.events = events
+
+
 def read_metadata(data):
-    """Every <trust> element as (line, attributes), and whether Gradle verifies metadata, read like
-    Gradle's reader does: SAX without namespaces, so only an element named exactly trust counts,
-    and no DOCTYPE. Only XML 1.0: Gradle's parser reads XML 1.1, which turns NEL and U+2028 into
-    line breaks, expat does not."""
+    """The file read like Gradle's reader does: SAX without namespaces, so only an element named
+    exactly trust counts, and no DOCTYPE. Only XML 1.0: Gradle's parser reads XML 1.1, which turns
+    NEL and U+2028 into line breaks, expat does not. No processing instruction either: none belongs
+    in verification metadata, and one can hide an entry that the removal of the rule's exact text
+    reveals. The XML declaration is none."""
     parser = xml.parsers.expat.ParserCreate()
     entries = []
     verify_metadata = []
     inside = []
+    events = []
 
     def declaration(version, _encoding, _standalone):
         if version != "1.0":
@@ -467,7 +482,19 @@ def read_metadata(data):
     def refuse_doctype(*_):
         raise Refused("it declares a DOCTYPE, which Gradle refuses")
 
+    def refuse_processing_instruction(target, _data):
+        raise Refused("it contains the processing instruction <?" + target + " ...?>, which has no place in "
+                      "verification metadata and can hide entries")
+
+    def text_event(chunk):
+        if events and events[-1][0][0] == "text":
+            previous, offset = events[-1]
+            events[-1] = (("text", previous[1] + chunk), offset)
+        else:
+            events.append((("text", chunk), parser.CurrentByteIndex))
+
     def start(name, attributes):
+        events.append((("start", name, tuple(sorted(attributes.items()))), parser.CurrentByteIndex))
         if name == "trust":
             entries.append((parser.CurrentLineNumber, attributes))
         elif name == "verify-metadata":
@@ -475,15 +502,18 @@ def read_metadata(data):
             inside.append(True)
 
     def end(name):
+        events.append((("end", name), parser.CurrentByteIndex))
         if name == "verify-metadata" and inside:
             inside.pop()
 
     def text(chunk):
+        text_event(chunk)
         if inside:
             verify_metadata[-1].append(chunk)
 
     parser.XmlDeclHandler = declaration
     parser.StartDoctypeDeclHandler = refuse_doctype
+    parser.ProcessingInstructionHandler = refuse_processing_instruction
     parser.StartElementHandler = start
     parser.EndElementHandler = end
     parser.CharacterDataHandler = text
@@ -494,7 +524,41 @@ def read_metadata(data):
     # Gradle verifies metadata unless told otherwise, and reads each piece of text of the element
     # with Boolean.parseBoolean. Anything but the one piece "true" counts as not verified here.
     verified = all(len(chunks) == 1 and chunks[0].isascii() and chunks[0].lower() == "true" for chunks in verify_metadata)
-    return entries, verified
+    return Metadata(entries, verified, events)
+
+
+def content(events):
+    """The events without offsets, and without text that is only white space, which the removal of
+    a line changes and Gradle ignores between elements."""
+    merged = []
+    for event, _ in events:
+        if event[0] == "text" and merged and merged[-1][0] == "text":
+            merged[-1] = ("text", merged[-1][1] + event[1])
+        else:
+            merged.append(event)
+    return [event for event in merged if not (event[0] == "text" and not event[1].strip(" \t\r\n"))]
+
+
+def without_rule_elements(events, data):
+    """The events of a file without the elements the removal of the rule's exact text takes out:
+    those that start where the text stands."""
+    offsets = set()
+    position = data.find(RULE_BYTES)
+    while position != -1:
+        offsets.add(position)
+        position = data.find(RULE_BYTES, position + 1)
+    kept = []
+    skip_end = False
+    for event, offset in events:
+        if skip_end:
+            skip_end = False
+            if event == ("end", "trust"):
+                continue
+        if event[0] == "start" and event[1] == "trust" and offset in offsets:
+            skip_end = True
+            continue
+        kept.append((event, offset))
+    return kept
 
 
 def describe(attributes):
@@ -679,12 +743,20 @@ def strip(arguments):
         else:
             print(path + " carries no trust rule for local builds.")
         try:
-            entries, verified_metadata = read_metadata(stripped)
+            before = read_metadata(original)
+            after = read_metadata(stripped) if removed else before
         except Refused as refused:
             problems.append(path + ": " + str(refused))
             continue
-        for line, attributes in entries:
-            reason = admits_a_local_build(attributes, verified_metadata)
+        # Without the rule's text the file has to read as before without the rule's elements:
+        # text hidden in a comment can come to light once the rule's text is gone from it.
+        if removed and content(after.events) != content(without_rule_elements(before.events, original)):
+            problems.append(path + ": removing the trust rule for local builds by its exact text changes more "
+                            "of the file than the rule's entries; write the rule as an entry of its own, "
+                            "outside comments and CDATA sections")
+            continue
+        for line, attributes in after.entries:
+            reason = admits_a_local_build(attributes, after.verified)
             if reason is not None:
                 problems.append(path + ":" + str(line) + ": " + describe(attributes) + " admits a local build: " + reason)
     properties_files = [os.path.join(os.path.dirname(os.path.dirname(path)), "gradle.properties") for path in files]

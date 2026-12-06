@@ -5,6 +5,19 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.2.2 - 2026-12-06
+
+### Security
+
+- **Removing the trust rule for local builds can no longer bring hidden entries to light.** The
+  setup removes the rule by its exact text, and a processing instruction or a comment around that
+  text could end early once it was gone: an entry hidden inside became real, while a copy of the
+  rule moved into a comment. A swap that revealed any `com.davils` entry other than a local build,
+  such as one for an unsigned version without checksums, passed the check and reached Gradle. The
+  setup now refuses every processing instruction in verification metadata, the XML declaration
+  aside, and requires the file without the rule to read exactly as before apart from the rule's
+  entries. This mirrors the check of Kreate's local development mode.
+
 ## 1.2.1 - 2026-12-05
 
 ### Security

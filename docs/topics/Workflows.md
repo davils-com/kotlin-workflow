@@ -102,8 +102,13 @@ to the checkout, or up to the root of the file system when `working-directory` l
 2. It removes the rule by its exact text and drops the line it stood on, and keeps a copy of
    every file it changed under `RUNNER_TEMP`. Outside a runner the copies go to a directory of
    their own, which is removed when the step ends.
-3. It reads the file the way Gradle does, as XML without namespaces, and refuses a DOCTYPE and a
-   declaration of any XML version other than 1.0. Each `<trust>` entry is then evaluated like
+3. It reads the file the way Gradle does, as XML without namespaces, before and after the
+   removal. It refuses a DOCTYPE, a declaration of any XML version other than 1.0, and any
+   processing instruction (`<?…?>`; the XML declaration is none), which could hide an entry that
+   the removal of the rule's text reveals. The file without the rule has to read exactly as before
+   apart from the rule's entries: elements, attributes and text, white space between elements
+   aside. A comment that the removal ends early, so that what followed it becomes an entry, fails
+   this way. Each `<trust>` entry is then evaluated like
    Gradle evaluates it: `group`, `name`, `version` and `file`, an absent attribute matching
    anything, `regex` read like `Boolean.parseBoolean`, a pattern matching the whole value. An
    entry passes only when one of its attributes provably keeps every local build out: a group

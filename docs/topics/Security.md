@@ -95,8 +95,10 @@ settings plugin.
 
 So the setup of every job removes the rule by its exact text before Gradle can run, and then
 refuses any `<trust>` entry it cannot prove keeps every local build out, evaluated like Gradle
-evaluates it: a variant would survive the removal, so it is refused instead of trusted. It
-refuses files that are not UTF-8, not XML 1.0 or declare a DOCTYPE, and a `gradle.properties` of
+evaluates it: a variant would survive the removal, so it is refused instead of trusted. The file
+without the rule has to read exactly as before apart from the rule's entries, so that removing
+text cannot bring hidden entries to light. It refuses files that are not UTF-8, not XML 1.0, or
+declare a DOCTYPE or contain a processing instruction, and a `gradle.properties` of
 the build or of the Gradle user home that switches dependency verification off; the plan refuses
 the same in the configuration's arguments and variables. The step has no switch, and the
 configuration cannot turn it off. See
