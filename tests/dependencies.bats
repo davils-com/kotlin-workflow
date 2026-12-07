@@ -227,6 +227,29 @@ esac'
   [[ "$output" == *"changes the mode"* ]]
 }
 
+@test "a patch that creates a symbolic link is refused" {
+  mkdir lib
+  ln -s ../app/gradle.lockfile lib/gradle.lockfile
+  git add lib/gradle.lockfile
+  git diff --cached --binary >"$patch"
+  git reset --quiet && rm -r lib
+  apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"creates something other than a plain file"* ]]
+}
+
+@test "a patch that creates a plain lock file is applied" {
+  mkdir lib
+  echo new-lock >lib/gradle.lockfile
+  git add lib/gradle.lockfile
+  git diff --cached --binary >"$patch"
+  git reset --quiet && rm -r lib
+  apply
+  [ "$status" -eq 0 ]
+  [ "$(output_value pushed)" = "true" ]
+  [ "$(git --git-dir="$workspace/origin" show dependabot/gradle/library-2.0.0:lib/gradle.lockfile)" = "new-lock" ]
+}
+
 @test "a patch that deletes a file is refused" {
   rm app/gradle.lockfile
   git diff --binary >"$patch"
