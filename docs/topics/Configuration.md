@@ -100,7 +100,7 @@ Every stage workflow takes the same `config-file` and `config` inputs and plans 
 ```yaml
 jobs:
   check:
-    uses: davils-com/kotlin-workflow/.github/workflows/check.yml@COMMIT # v1.1.4
+    uses: davils-com/kotlin-workflow/.github/workflows/check.yml@COMMIT # v1.2.3
     permissions:
       contents: read
       security-events: write
