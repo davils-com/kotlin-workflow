@@ -136,7 +136,7 @@ jobs:
           exit-code: '0'
 
       - name: Send the findings to code scanning
-        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: trivy.sarif
           category: trivy
@@ -212,7 +212,7 @@ jobs:
           persist-credentials: false
 
       - name: Review the dependencies the pull request changes
-        uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: ${{ fromJSON(env.KW_CONFIG).security.dependency-review.fail-on-severity }}
 
