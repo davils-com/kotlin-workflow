@@ -37,7 +37,8 @@ for staged in "$directory"/*/*/; do
     fail "$task staged $artifact for $name on a runner that native.runners declares as $platform."
   fi
   if [ ! -f "$staged/native.properties" ]; then fail "$staged has no native.properties."; fi
-  if ! tr -d '\r' <"$staged/native.properties" | grep --quiet --line-regexp --fixed-strings "platform=$platform"; then
+  properties="$(tr -d '\r' <"$staged/native.properties")"
+  if ! grep --quiet --line-regexp --fixed-strings "platform=$platform" <<<"$properties"; then
     fail "The native.properties of $staged names another platform than $platform."
   fi
   echo "staged  $artifact  $platform"

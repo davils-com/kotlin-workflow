@@ -53,7 +53,8 @@ summary="$(git apply --summary "$KW_PATCH")"
 if grep --quiet --extended-regexp '^ (rename|copy|delete mode|mode change)' <<<"$summary"; then
   fail "The patch renames, deletes or changes the mode of a file."
 fi
-if grep --extended-regexp '^ create mode' <<<"$summary" | grep --quiet --invert-match ' create mode 100644 '; then
+created="$(grep --extended-regexp '^ create mode' <<<"$summary" || true)"
+if [ -n "$created" ] && grep --quiet --invert-match ' create mode 100644 ' <<<"$created"; then
   fail "The patch creates something other than a plain file."
 fi
 

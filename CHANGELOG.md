@@ -5,6 +5,28 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.2.3 - 2026-12-07
+
+### Changed
+
+- **Newer actions.** `github/codeql-action/upload-sarif` v4.39.3 → v4.39.5, which only moves the
+  default CodeQL bundle to 2.27.6, and `actions/dependency-review-action` v5.0.0 → v5.0.1, which
+  reports errors of the compare endpoint better and updates an existing pull request comment in
+  `on-failure` mode. The Dependency review job leaves the comment off, so its results do not
+  change. Every other action was already on its newest release.
+- The fixture the self-test runs the workflows against builds with Gradle 9.9.3, the version the
+  libraries move to. The JDK stays at 25: neither Gradle 9.9.3 nor Kotlin 2.5.0 needs a newer one.
+
+### Fixed
+
+- **A patch for Dependabot that creates something other than a plain file can no longer slip
+  through.** Its created files went through a pipe into `grep --quiet`, which may exit before the
+  other end has written everything; under `pipefail` the writer died of `SIGPIPE` and a match
+  counted as none. The created files are now checked without a pipe.
+- **A native stage whose manifest names the right platform no longer fails by chance.** Its
+  `native.properties` reached `grep --quiet` through a pipe in the same way and is now read without
+  one.
+
 ## 1.2.2 - 2026-12-06
 
 ### Security

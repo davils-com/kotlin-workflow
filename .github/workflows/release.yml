@@ -271,7 +271,9 @@ jobs:
         if: ${{ env.KW_DRY_RUN != 'true' && fromJSON(env.KW_CONFIG).release.attest.provenance }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: ${{ join(fromJSON(env.KW_CONFIG).release.attest.subjects, fromJSON('"\n"')) }}
+          subject-path: |-
+            ${{ join(fromJSON(env.KW_CONFIG).release.attest.subjects, '
+            ') }}
 
       # The check that verified the commit, bound to the artifacts it verified: the run, the
       # fingerprint of the check as a digest, and the jobs that passed.
@@ -305,7 +307,9 @@ jobs:
         if: ${{ env.KW_DRY_RUN != 'true' && steps.check.outputs.predicate != '' }}
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: ${{ join(fromJSON(env.KW_CONFIG).release.attest.subjects, fromJSON('"\n"')) }}
+          subject-path: |-
+            ${{ join(fromJSON(env.KW_CONFIG).release.attest.subjects, '
+            ') }}
           predicate-type: https://in-toto.io/attestation/test-result/v0.1
           predicate-path: ${{ steps.check.outputs.predicate }}
 
@@ -322,7 +326,9 @@ jobs:
         if: ${{ env.KW_DRY_RUN != 'true' && fromJSON(env.KW_CONFIG).release.attest.sbom }}
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: ${{ join(fromJSON(env.KW_CONFIG).release.attest.subjects, fromJSON('"\n"')) }}
+          subject-path: |-
+            ${{ join(fromJSON(env.KW_CONFIG).release.attest.subjects, '
+            ') }}
           sbom-path: sbom.cdx.json
 
       - name: Keep the SBOM
