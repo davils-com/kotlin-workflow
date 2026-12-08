@@ -34,13 +34,14 @@ every other job stays on Linux.
 
 ## Design
 
-- `actions/plan/defaults.yml` gains `publish.runs-on: ""`. It takes the same values as `runs-on`: a label or a list
-  of labels. The plan rejects every other type, as the schema does for every key.
+- `actions/plan/defaults.yml` gains `publish.runs-on: ""`. It takes the same values as `runs-on`: a runner label,
+  a string, because the schema types the global `runs-on` as a string too. The plan rejects every other type, as
+  the schema does for every key.
 - The plan resolves it: empty means the value of `runs-on`. The workflows read only the resolved value.
 - `release.yml` runs `preflight` and `publish` on it. `preflight` lists the publications and must see the same
   targets as `publish`, so both share the runner. `snapshot.yml` runs its publishing job on it.
 - `smoke`, `github-release`, `plan` and `gate` keep their runners. `smoke` resolves the release as a JVM consumer.
-- Tests: `plan.bats` covers the default, an override with a label, an override with a list and a rejected type. A
+- Tests: `plan.bats` covers the default, an override with a label, a policy override for one event and a rejected list. A
   pipeline test checks that `preflight`, `publish` and the snapshot publishing job read the resolved key.
 - Documentation: the reference of the configuration, an example for a Kotlin/Native library (check matrix plus
   `publish.runs-on: macos-latest`) and the changelog. This is a new key with no breaking change, so it ships as

@@ -92,6 +92,32 @@ Kreate project that sets `version { environment = "CI_COMMIT_TAG" }` reads it.
 [Native libraries](Native-Libraries.md). Each entry is `{platform, runs-on}`, and the plan
 refuses an unknown platform, a platform listed twice and an entry without a runner.
 
+## Kotlin/Native targets
+
+A Kotlin Multiplatform release publishes every target from one Gradle build, because the module
+metadata of the library names every target. Only macOS can be relied on to build the klib of
+`macosArm64`, so `publish.runs-on` moves the jobs that build and publish to their own runner: the
+preflight and the upload of a release and the upload of a snapshot. Empty, the default, means
+`runs-on`. The smoke test, the GitHub release and every other job stay on `runs-on`. The runner of
+the publishing jobs is not part of what a check verifies, so it changes no
+[fingerprint](Workflows.md#one-check-per-commit).
+
+The tests of a native target run only on a host of that target. Every leg of the check runs the
+full `check`, and Kotlin skips the tests of the targets its host cannot run, so a leg for each
+operating system covers `linuxX64`, `macosArm64` and `mingwX64`:
+
+```yaml
+policy:
+  push-develop: { os: [ubuntu-latest, macos-latest, windows-latest] }
+  push-main: { os: [ubuntu-latest, macos-latest, windows-latest] }
+  tag: { os: [ubuntu-latest, macos-latest, windows-latest] }
+publish:
+  runs-on: macos-latest
+```
+
+Kotlin/Native does not run on Linux on ARM64, so `linuxArm64` has no leg of its own; see
+[Kotlin/Native target support](https://kotlinlang.org/docs/native-target-support.html).
+
 ## Calling one stage
 
 Every stage workflow takes the same `config-file` and `config` inputs and plans for itself when

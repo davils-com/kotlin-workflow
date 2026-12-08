@@ -5,6 +5,19 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.3.0 - 2026-12-08
+
+### Added
+
+- **A Kotlin/Native library can publish from macOS.** `publish.runs-on` names the runner of the
+  jobs that build and publish: the preflight and the upload of a release and the upload of a
+  snapshot. Only macOS builds the klib of `macosArm64`, and a multiplatform release publishes
+  every target from one build. Empty, the default, keeps these jobs on `runs-on`, so nothing
+  changes for a project that does not set it; the smoke test, the GitHub release and every other
+  job stay where they were. The runner changes no fingerprint, so a tag still takes the verdict
+  of `main`. The configuration guide shows a library with `linuxX64`, `macosArm64` and
+  `mingwX64`, tested on a leg for each operating system.
+
 ## 1.2.3 - 2026-12-07
 
 ### Changed
