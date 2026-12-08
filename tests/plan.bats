@@ -604,3 +604,65 @@ YAML
     fi
   done
 }
+
+@test "the publishing jobs run on the global runner unless a project names one" {
+  push_to develop
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(config '.publish["runs-on"]')" = "ubuntu-latest" ]
+}
+
+@test "the publishing jobs follow a changed global runner" {
+  push_to develop
+  export KW_CONFIG='runs-on: self-hosted'
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(config '.publish["runs-on"]')" = "self-hosted" ]
+}
+
+@test "a project moves the publishing jobs to their own runner" {
+  push_to develop
+  export KW_CONFIG='publish: { runs-on: macos-latest }'
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(config '.publish["runs-on"]')" = "macos-latest" ]
+  [ "$(config '.["runs-on"]')" = "ubuntu-latest" ]
+}
+
+@test "an override moves the publishing jobs of one event only" {
+  cat >"$KW_CONFIG_FILE" <<'YAML'
+policy:
+  tag:
+    overrides:
+      publish: { runs-on: macos-latest }
+YAML
+  tag 4.2.0
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(config '.publish["runs-on"]')" = "macos-latest" ]
+  : >"$GITHUB_OUTPUT"
+  push_to develop
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(config '.publish["runs-on"]')" = "ubuntu-latest" ]
+}
+
+@test "the runner of the publishing jobs is a label, not a list" {
+  push_to develop
+  export KW_CONFIG='publish: { runs-on: [self-hosted, macOS] }'
+  plan
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"publish.runs-on: expected string, got array"* ]]
+}
+
+@test "the runner of the publishing jobs leaves the fingerprint alone" {
+  push_to develop
+  plan
+  [ "$status" -eq 0 ]
+  base="$(output_value fingerprint)"
+  : >"$GITHUB_OUTPUT"
+  echo 'publish: { runs-on: macos-latest }' >"$KW_CONFIG_FILE"
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(output_value fingerprint)" = "$base" ]
+}

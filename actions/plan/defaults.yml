@@ -233,6 +233,10 @@ publish:
   build-tasks: [assemble]
   # Run in this order, one Gradle invocation each, with the secrets in scope.
   tasks: [publishAllPublicationsToDavilsRepository]
+  # The runner of the jobs that build and publish: the preflight and the upload of a release and the
+  # upload of a snapshot. Empty means `runs-on`. A Kotlin/Native library that targets macOS
+  # publishes from macos-latest, because only macOS builds every target of its release.
+  runs-on: ""
 
 snapshot:
   environment: snapshot

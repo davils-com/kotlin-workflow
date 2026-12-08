@@ -235,6 +235,7 @@ def os_matrix:
                then "read-write" else "read-only" end) as $cacheMode
             | ($merged
                | if $dryRun == "true" then .release["dry-run"] = true else . end
+               | .publish["runs-on"] = (if (.publish["runs-on"] | length) > 0 then .publish["runs-on"] else .["runs-on"] end)
                | if $event == "tag" and (.release["version-env"] | length) > 0
                  then .env[.release["version-env"]] = $version else . end
                | .run = {
