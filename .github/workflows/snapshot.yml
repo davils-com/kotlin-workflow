@@ -86,7 +86,7 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.plan.result != 'failure'
           && (needs.native.result == 'success' || needs.native.result == 'skipped') }}
-    runs-on: ${{ fromJSON(inputs.plan || needs.plan.outputs.config).runs-on }}
+    runs-on: ${{ fromJSON(inputs.plan || needs.plan.outputs.config).publish.runs-on }}
     timeout-minutes: ${{ fromJSON(inputs.plan || needs.plan.outputs.config).timeout.snapshot }}
     # The environment restricts who may publish: limit it to the development branch.
     environment: ${{ fromJSON(inputs.plan || needs.plan.outputs.config).snapshot.environment }}
