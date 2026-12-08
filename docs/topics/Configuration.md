@@ -97,10 +97,16 @@ refuses an unknown platform, a platform listed twice and an entry without a runn
 A Kotlin Multiplatform release publishes every target from one Gradle build, because the module
 metadata of the library names every target. Only macOS can be relied on to build the klib of
 `macosArm64`, so `publish.runs-on` moves the jobs that build and publish to their own runner: the
-preflight and the upload of a release and the upload of a snapshot. Empty, the default, means
-`runs-on`. The smoke test, the GitHub release and every other job stay on `runs-on`. The runner of
-the publishing jobs is not part of what a check verifies, so it changes no
-[fingerprint](Workflows.md#one-check-per-commit).
+preflight and the upload of a release and the upload of a snapshot, together with the consumer
+build that a snapshot runs after its upload. Empty, the default, means `runs-on`. The smoke test
+of a release, the GitHub release and every other job stay on `runs-on`. The runner of the
+publishing jobs is not part of what a check verifies, so it changes no
+[fingerprint](Workflows.md#one-check-per-commit). The reproducible build of the check runs on
+`runs-on` too, so it proves that the build is reproducible on that runner, not on the runner that
+builds the published artifacts.
+
+A publishing job on macOS waits for a macOS runner, and every later snapshot or release of the
+branch waits behind it; see [Cost](Cost.md) before you choose it.
 
 The tests of a native target run only on a host of that target. Every leg of the check runs the
 full `check`, and Kotlin skips the tests of the targets its host cannot run, so a leg for each

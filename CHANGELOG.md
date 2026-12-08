@@ -13,8 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   jobs that build and publish: the preflight and the upload of a release and the upload of a
   snapshot. Only macOS builds the klib of `macosArm64`, and a multiplatform release publishes
   every target from one build. Empty, the default, keeps these jobs on `runs-on`, so nothing
-  changes for a project that does not set it; the smoke test, the GitHub release and every other
-  job stay where they were. The runner changes no fingerprint, so a tag still takes the verdict
+  changes for a project that does not set it. The consumer build of a snapshot runs in its upload
+  job and moves with it; the smoke test of a release, the GitHub release and every other job stay
+  where they were, the reproducible build of the check among them. The runner changes no fingerprint, so a tag still takes the verdict
   of `main`. The configuration guide shows a library with `linuxX64`, `macosArm64` and
   `mingwX64`, tested on a leg for each operating system.
 

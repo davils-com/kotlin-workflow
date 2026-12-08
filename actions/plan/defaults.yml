@@ -8,7 +8,8 @@ jdk:
   version: "25"
   distribution: temurin
 
-# The runner of every job that has no operating system matrix.
+# The runner of every job that has no operating system matrix, except the jobs that build and
+# publish, which run on `publish.runs-on` when a project sets it.
 runs-on: ubuntu-latest
 
 gradle:
