@@ -153,7 +153,8 @@ klib=com/example/library-macosarm64/2.1.0/library-macosarm64-2.1.0.klib
   stage_release 2.1.0
   password=wrong upload 2.1.0
   [ "$status" -eq 1 ]
-  [[ "$output" == *"answered HTTP 401"* ]]
+  [[ "$output" == *"::error::The repository refused $repository_url/$klib: HTTP 401."* ]]
+  [ ! -e "$workspace/served/$klib" ]
 }
 
 @test "the metadata in the repository keeps its versions and lists the new one" {

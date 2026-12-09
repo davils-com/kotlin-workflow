@@ -2,7 +2,8 @@
 
 Serves the directory <root>: GET reads a file, a directory answers 200 while it exists. PUT stores a
 file and, as a release repository, refuses with 409 to overwrite one, except maven-metadata.xml and
-its checksums. With a token every request has to carry it as Basic authentication, else 401.
+its checksums. Anyone may read; with a token every upload has to carry it as Basic authentication,
+else 401.
 
 Faults are planted as files: <root>/.faults/<path with / as _> holds one of
   reset             store the file, then drop the connection without an answer
@@ -65,8 +66,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.record()
-        if not self.authorized():
-            return
         path = self.target()
         if os.path.isfile(path):
             with open(path, "rb") as handle:
