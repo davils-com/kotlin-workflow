@@ -282,10 +282,10 @@ publish() {
   ! grep -q "signingInMemoryKey" "$workspace/gradle-environment"
 }
 
-@test "a release upload signs and runs every task on its own, without the configuration cache" {
+@test "a release upload through Gradle signs and runs every task on its own, without the configuration cache" {
   fake_gradlew
   export KW_MAVEN_USERNAME=name KW_MAVEN_PASSWORD=secret KW_SIGNING_KEY=key KW_SIGNING_KEY_ID=id KW_SIGNING_PASSWORD=pass
-  publish
+  publish '.release.upload.mode = "gradle"'
   [ "$status" -eq 0 ]
   [ "$(wc -l <"$workspace/gradle-invocations" | tr -d ' ')" = "2" ]
   [ "$(sed -n 1p "$workspace/gradle-invocations")" = ":a:publish --stacktrace --no-configuration-cache" ]
@@ -316,7 +316,7 @@ publish() {
   publish
   [ "$status" -eq 1 ]
   [[ "$output" == *"The signing key is empty"* ]]
-  publish '.release.sign = false'
+  publish '.release.sign = false | .release.upload.mode = "gradle"'
   [ "$status" -eq 0 ]
 }
 
@@ -326,4 +326,102 @@ publish() {
   publish '.publish["username-env"] = "BAD NAME"'
   [ "$status" -eq 1 ]
   [[ "$output" == *"not a valid name"* ]]
+}
+
+# A Gradle wrapper that fails the first $FAKE_GRADLE_FAILURES invocations.
+failing_gradlew() {
+  fake_gradlew
+  cat >"$workspace/gradlew-failing" <<'SCRIPT'
+#!/usr/bin/env bash
+here="$(dirname "$0")"
+"$here/gradlew-real" "$@"
+count=$(( $(cat "$here/gradle-failures" 2>/dev/null || echo 0) + 1 ))
+echo "$count" >"$here/gradle-failures"
+if [ "$count" -le "${FAKE_GRADLE_FAILURES:-0}" ]; then echo "Connection reset by peer" >&2; exit 1; fi
+SCRIPT
+  mv "$workspace/gradlew" "$workspace/gradlew-real"
+  mv "$workspace/gradlew-failing" "$workspace/gradlew"
+  chmod +x "$workspace/gradlew"
+}
+
+@test "an upload through Gradle that failed is tried again" {
+  failing_gradlew
+  export KW_MAVEN_USERNAME=name KW_MAVEN_PASSWORD=secret KW_SNAPSHOT=true KW_RETRY_DELAY=0 FAKE_GRADLE_FAILURES=2
+  publish
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '^:a:publish ' "$workspace/gradle-invocations")" = "3" ]
+  [ "$(grep -c '^:b:publish ' "$workspace/gradle-invocations")" = "1" ]
+  [[ "$output" == *"::warning:::a:publish failed, trying again (2 of 2)."* ]]
+}
+
+@test "an upload through Gradle stops after its retries" {
+  failing_gradlew
+  export KW_MAVEN_USERNAME=name KW_MAVEN_PASSWORD=secret KW_SNAPSHOT=true KW_RETRY_DELAY=0 FAKE_GRADLE_FAILURES=9
+  publish '.publish.retries = 1'
+  [ "$status" -eq 1 ]
+  [[ "$output" == *":a:publish failed 2 times."* ]]
+  ! grep -q '^:b:publish' "$workspace/gradle-invocations"
+}
+
+# A Gradle wrapper that publishes into the staging directory it is given, as Gradle would.
+staging_gradlew() {
+  fake_gradlew
+  cat >>"$workspace/gradlew" <<'SCRIPT'
+staging=""
+for argument in "$@"; do
+  case "$argument" in -PkotlinWorkflow.stagingDirectory=*) staging="${argument#*=}" ;; esac
+done
+if [ -n "$staging" ]; then
+  directory="$staging/com/example/library/1.0.0"
+  mkdir -p "$directory"
+  echo "jar" >"$directory/library-1.0.0.jar"
+  echo "<project/>" >"$directory/library-1.0.0.pom"
+  echo "<metadata><versioning><versions><version>1.0.0</version></versions></versioning></metadata>" >"$staging/com/example/library/maven-metadata.xml"
+fi
+SCRIPT
+}
+
+staged_publish() {
+  KW_CONFIG="$(default_config | jq --compact-output --arg url "$repository_url" ".publish.repository[\"releases-url\"] = \$url | ${1:-.}")" \
+    KW_TASKS='[":publishMavenPublicationToDavilsRepository"]' \
+    KW_PUBLICATIONS='[{"path":"com/example/library","artifact":"library","task":":publishMavenPublicationToDavilsRepository"},{"path":"com/example/other","artifact":"other","task":":publishOtherPublicationToDavilsRepository"}]' \
+    KW_VERSION=1.0.0 KW_RETRIES=1 KW_BACKOFF_SECONDS=0 \
+    run "$repository_root/actions/publish/publish.sh"
+}
+
+@test "a staged release publishes into a directory with the signing key and without the token, then uploads it" {
+  staging_gradlew
+  serve_release_repository
+  export KW_MAVEN_USERNAME=deployer KW_MAVEN_PASSWORD=s3cret KW_SIGNING_KEY=key
+  staged_publish
+  [ "$status" -eq 0 ]
+  [ "$(wc -l <"$workspace/gradle-invocations" | tr -d ' ')" = "1" ]
+  invocation="$(cat "$workspace/gradle-invocations")"
+  [[ "$invocation" == ":publishMavenPublicationToKwStagingRepository --stacktrace --no-configuration-cache --init-script $repository_root/actions/publish/staging.init.gradle.kts -PkotlinWorkflow.stagingDirectory=$workspace/build/kotlin-workflow/staging" ]]
+  grep -q "ORG_GRADLE_PROJECT_signingInMemoryKey=key" "$workspace/gradle-environment"
+  ! grep -q "DAVILS_MAVEN_" "$workspace/gradle-environment"
+  [ "$(cat "$workspace/served/com/example/library/1.0.0/library-1.0.0.jar")" = "jar" ]
+  grep -q '<version>1.0.0</version>' "$workspace/served/com/example/library/maven-metadata.xml"
+  # Only the publications of the tasks go up.
+  [ ! -e "$workspace/served/com/example/other" ]
+}
+
+@test "a staged release refuses a task that uploads elsewhere" {
+  staging_gradlew
+  serve_release_repository
+  export KW_MAVEN_USERNAME=deployer KW_MAVEN_PASSWORD=s3cret KW_SIGNING_KEY=key
+  KW_CONFIG="$(default_config | jq --compact-output '.')" KW_TASKS='[":publishMavenPublicationToOtherRepository"]' \
+    KW_PUBLICATIONS='[]' KW_VERSION=1.0.0 run "$repository_root/actions/publish/publish.sh"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"does not upload to the repository Davils, so it cannot be staged"* ]]
+  [ ! -e "$workspace/gradle-invocations" ]
+}
+
+@test "a staged release with nothing left to upload runs nothing" {
+  staging_gradlew
+  export KW_MAVEN_USERNAME=deployer KW_MAVEN_PASSWORD=s3cret KW_SIGNING_KEY=key
+  KW_CONFIG="$(default_config | jq --compact-output '.')" KW_TASKS='[]' run "$repository_root/actions/publish/publish.sh"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Nothing left to upload."* ]]
+  [ ! -e "$workspace/gradle-invocations" ]
 }

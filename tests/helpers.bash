@@ -50,6 +50,21 @@ serve_repository() {
 
 stop_repository() {
   if [ -n "${server_pid:-}" ]; then kill "$server_pid" 2>/dev/null || true; fi
+  if [ -n "${stub_pid:-}" ]; then kill "$stub_pid" 2>/dev/null || true; fi
+}
+
+# Serves $workspace/served as a release repository that takes uploads (tests/repository.py) with
+# the token deployer:s3cret, and sets $repository_url.
+serve_release_repository() {
+  mkdir -p "$workspace/served"
+  python3 -I "$repository_root/tests/repository.py" "$workspace/served" "$workspace/port" "deployer:s3cret" &
+  stub_pid=$!
+  local attempt
+  for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    if [ -s "$workspace/port" ]; then break; fi
+    sleep 0.1
+  done
+  repository_url="http://127.0.0.1:$(cat "$workspace/port")"
 }
 
 # publish_artifact <path> <artifact> <version> <packaging> [listed]
