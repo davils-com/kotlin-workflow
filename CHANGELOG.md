@@ -5,6 +5,16 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 2.0.1 - 2026-12-09
+
+### Fixed
+
+- **The snapshot of a composite build.** The snapshot build listed the publications with a task
+  name given at the root, which does not reach the included builds, so Kreate's snapshot failed
+  with "Task 'kotlinWorkflowPublications' not found". It now asks the project of each task of
+  `publish.tasks` by its path, and a list that fails only warns: the builds of the snapshot are
+  then counted from 1, as when the repository cannot be read without a token.
+
 ## 2.0.0 - 2026-12-09
 
 It changes defaults and removes the docs stage, which `CONTRIBUTING.md` counts as breaking.

@@ -2,7 +2,9 @@
 # Builds a snapshot into a directory of the runner, without any secret in scope, so that the job
 # with the repository token only uploads files after the check and runs no Gradle.
 #
-#   1. Gradle lists the publications of the build (list-publications.init.gradle.kts).
+#   1. Gradle lists the publications of the projects that publish.tasks name
+#      (list-publications.init.gradle.kts), which reaches the included builds of a composite build
+#      as well. A list that fails leaves the numbers to start at 1, as below.
 #   2. The maven-metadata.xml of each publication and of its snapshot version is read from the
 #      snapshots repository, without a token, into the directory. Gradle then counts the build on
 #      from the number the repository holds and keeps the snapshots it lists. A repository that
@@ -64,11 +66,25 @@ repository_url="${repository_url%/}"
 
 cd "$(setting '.["working-directory"]')"
 
-# 1. The publications. The task reads the project when it runs, so the configuration cache stays off.
+# 1. The publications, asked of the project of each task of publish.tasks: a task name given at
+# the root does not reach the included builds of a composite build, a path does. The task reads
+# the project when it runs, so the configuration cache stays off.
+listings=()
+for task in "${tasks[@]}"; do
+  case "$task" in
+    -*) ;;
+    *:*) listings+=("${task%:*}:kotlinWorkflowPublications") ;;
+    *) listings+=("kotlinWorkflowPublications") ;;
+  esac
+done
+mapfile -t listings < <(printf '%s\n' "${listings[@]}" | awk '!seen[$0]++')
 listing="$(mktemp)"
 trap 'rm -f "$listing"' EXIT
-./gradlew kotlinWorkflowPublications --init-script "$here/../publications/list-publications.init.gradle.kts" \
-  -PkotlinWorkflow.repository=KwStaging ${arguments[@]+"${arguments[@]}"} --no-configuration-cache --quiet >"$listing"
+if ! ./gradlew "${listings[@]}" --init-script "$here/../publications/list-publications.init.gradle.kts" \
+     -PkotlinWorkflow.repository=KwStaging ${arguments[@]+"${arguments[@]}"} --no-configuration-cache --quiet >"$listing"; then
+  echo "::warning::The publications of the build could not be listed (${listings[*]}), so the builds of this snapshot are counted from 1."
+  : >"$listing"
+fi
 
 # 2. The metadata the repository holds.
 # seed <url> <file>: 0 when read or absent, 2 when the repository wants a token.

@@ -19,7 +19,11 @@ stage_gradlew() {
   fake_gradlew
   cat >>"$workspace/gradlew" <<'SCRIPT'
 case " $* " in
-  *" kotlinWorkflowPublications "*)
+  *" :broken:kotlinWorkflowPublications "*)
+    echo "Task 'kotlinWorkflowPublications' not found in project ':broken'." >&2
+    exit 1
+    ;;
+  *"kotlinWorkflowPublications "*)
     echo "KW|com/example/library|library|1.0.0-SNAPSHOT|:publishKotlinMultiplatformPublicationToKwStagingRepository"
     echo "KW|com/example/library-jvm|library-jvm|1.0.0-SNAPSHOT|:publishJvmPublicationToKwStagingRepository"
     exit 0
@@ -66,6 +70,28 @@ stage() {
   ! grep -q '^PUT' "$workspace/served/.requests"
   ! grep -q 'Authorization' "$workspace/served/.requests"
   grep -q "^directory=$staging\$" "$GITHUB_OUTPUT"
+}
+
+@test "a composite build lists the publications of the projects that publish.tasks name" {
+  serve_release_repository
+  mkdir -p "$workspace/served/com/example/library/1.0.0-SNAPSHOT"
+  echo "<metadata><buildNumber>6</buildNumber></metadata>" >"$workspace/served/com/example/library/1.0.0-SNAPSHOT/maven-metadata.xml"
+  stage_gradlew
+  stage '.publish.tasks = [":plugin:publishAllPublicationsToDavilsRepository", ":plugin:publishMarkerPublicationToDavilsRepository", ":rules:publishAllPublicationsToDavilsRepository"]'
+  [ "$status" -eq 0 ]
+  [[ "$(sed -n 1p "$workspace/gradle-invocations")" == ":plugin:kotlinWorkflowPublications :rules:kotlinWorkflowPublications --init-script "* ]]
+  [ -f "$staging/com/example/library/1.0.0-SNAPSHOT/library-1.0.0-20261209.120000-7.jar" ]
+}
+
+@test "a list of publications that fails leaves the builds counted from 1 and still stages" {
+  serve_release_repository
+  mkdir -p "$workspace/served/com/example/library/1.0.0-SNAPSHOT"
+  echo "<metadata><buildNumber>6</buildNumber></metadata>" >"$workspace/served/com/example/library/1.0.0-SNAPSHOT/maven-metadata.xml"
+  stage_gradlew
+  stage '.publish.tasks = [":broken:publishAllPublicationsToDavilsRepository"]'
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"could not be listed (:broken:kotlinWorkflowPublications)"* ]]
+  [ -f "$staging/com/example/library/1.0.0-SNAPSHOT/library-1.0.0-20261209.120000-1.jar" ]
 }
 
 @test "a repository that wants a token for reading leaves the builds counted from 1" {
