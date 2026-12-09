@@ -5,6 +5,47 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+This is 2.0.0: it changes defaults, which `CONTRIBUTING.md` counts as breaking.
+
+### Changed
+
+- **Develop, main and tags check on Linux, Windows and macOS by default.** The `os` lists of
+  `push-develop`, `push-main` and `tag` are `[ubuntu-latest, windows-latest, macos-latest]`, the
+  hosts of every Kotlin/Native target; a pull request and every other event stay on Linux. A tag
+  still takes the verdict of `main`, which checks on the same runners. A project that names its
+  own `os` lists keeps them. **Breaking** for a project that relied on the Linux-only default.
+- **A release uploads file by file and resumes one that broke off.** With the new default
+  `release.upload.mode: staged`, Gradle publishes the release into a directory of the runner, with
+  the signing key and without the repository token, and every file then goes up on its own: tried
+  again on a network error, a 5xx or a 429 (`release.upload.retries`,
+  `release.upload.backoff-seconds`), read back, and skipped when the repository already holds it
+  unchanged. Running a failed release again resumes it. A file the repository holds with other
+  content stops the release and says to release a new version. The `maven-metadata.xml` of every
+  publication goes up last, merged with the versions the repository lists, so a version is listed
+  only once every file of the release exists. konfetti 2.1.0 was lost to a connection reset in the
+  middle of its macOS klib, which this resumes. `release.upload.mode: gradle` keeps the direct
+  upload.
+
+### Added
+
+- **The watchdog of the queue.** The new job `watchdog` of `pipeline.yml` cancels the run when a
+  leg of the check waits longer than `timeout.queue` for its runner, 30 minutes by default, and
+  names the runner. A job that waits for a runner never times out on its own, so a waiting macOS
+  leg held every later run of a branch. It uses `actions: write`, which the caller grants already.
+- **A timeout per runner.** `timeout.check-os` sets the timeout of a check leg by its runner
+  label, `macos-latest: 60` by default; other legs keep `timeout.check`.
+- **Retries of an upload through Gradle.** A snapshot, and a release with
+  `release.upload.mode: gradle`, try a failed upload again `publish.retries` times, 2 by default.
+
+### Fixed
+
+- **The preflight finds an upload that broke off before the POM.** It looked for the POM of an
+  unlisted version, so a publication of which only the klib had arrived counted as free. It now
+  looks at the version directory. A direct upload cannot resume such a release, and the message
+  says to release a new version instead of naming directories to delete.
+
 ## 1.3.0 - 2026-12-08
 
 ### Added
