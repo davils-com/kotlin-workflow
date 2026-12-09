@@ -5,7 +5,8 @@ name: Release
 #   gate            the tag is on the release branch, matches the declared version, is no snapshot
 #   native          with native.runners: builds the natives of the version on a runner per platform
 #   preflight       which publications the repository does not have yet, without credentials
-#   publish         builds without secrets, uploads signed, attests provenance, SBOM and the check
+#   publish         builds without secrets, uploads signed, attests provenance, SBOM and the check;
+#                   a staged upload goes file by file and resumes a release that broke off
 #   smoke           downloads the release as a consumer and verifies the attestations
 #   github-release  creates the GitHub release, which names the run that verified the commit
 #
@@ -135,6 +136,7 @@ jobs:
     outputs:
       publications: ${{ steps.publications.outputs.publications }}
       tasks: ${{ steps.publications.outputs.tasks }}
+      resumed: ${{ steps.publications.outputs.resumed }}
     env:
       KW_CONFIG: ${{ inputs.plan || needs.plan.outputs.config }}
     steps:
@@ -260,6 +262,8 @@ jobs:
         with:
           config: ${{ env.KW_CONFIG }}
           tasks: ${{ needs.preflight.outputs.tasks }}
+          publications: ${{ needs.preflight.outputs.publications }}
+          version: ${{ needs.gate.outputs.version }}
           args: ${{ steps.native.outputs.args }}
           maven-username: ${{ secrets.MAVEN_USERNAME }}
           maven-password: ${{ secrets.MAVEN_PASSWORD }}

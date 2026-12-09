@@ -1,5 +1,7 @@
 name: Publish
-description: Uploads publications to the Maven repository with the repository token in scope.
+description: >-
+  Uploads publications to the Maven repository with the repository token in scope, through Gradle
+  or, for a staged release, file by file from a directory Gradle published into.
 
 inputs:
   config:
@@ -14,6 +16,14 @@ inputs:
   snapshot:
     description: true publishes a snapshot, which is never signed.
     default: 'false'
+  publications:
+    description: >-
+      Every publication of the build as JSON, a list of path, artifact and task. A staged release
+      uploads the publications of `tasks` in this order.
+    default: '[]'
+  version:
+    description: The released version, for a staged release.
+    default: ''
   maven-username:
     description: The name of the repository token.
     required: true
@@ -41,6 +51,8 @@ runs:
         KW_TASKS: ${{ inputs.tasks }}
         KW_ARGS: ${{ inputs.args }}
         KW_SNAPSHOT: ${{ inputs.snapshot }}
+        KW_PUBLICATIONS: ${{ inputs.publications }}
+        KW_VERSION: ${{ inputs.version }}
         KW_MAVEN_USERNAME: ${{ inputs.maven-username }}
         KW_MAVEN_PASSWORD: ${{ inputs.maven-password }}
         KW_SIGNING_KEY: ${{ inputs.signing-key }}

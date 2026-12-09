@@ -16,6 +16,9 @@ outputs:
   tasks:
     description: The upload tasks of the publications that are not in the repository yet, as a JSON list.
     value: ${{ steps.preflight.outputs.tasks || steps.all.outputs.tasks }}
+  resumed:
+    description: The artifacts of a staged release whose upload broke off before and is resumed, as a JSON list.
+    value: ${{ steps.preflight.outputs.resumed || '[]' }}
 
 runs:
   using: composite
@@ -37,6 +40,7 @@ runs:
         KW_PUBLICATIONS: ${{ steps.discover.outputs.publications }}
         KW_REPOSITORY_URL: ${{ fromJSON(inputs.config).publish.repository.releases-url }}
         KW_VERSION: ${{ inputs.version }}
+        KW_UPLOAD_MODE: ${{ fromJSON(inputs.config).release.upload.mode }}
       run: '"$KW_ACTION_PATH/preflight.sh"'
 
     - name: Take every publication
