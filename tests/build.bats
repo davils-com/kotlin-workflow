@@ -41,6 +41,22 @@ teardown() {
   [ ! -s "$workspace/gradle-environment" ]
 }
 
+@test "an invocation of the host tests brings the init script that adds them" {
+  fake_gradlew
+  KW_INVOCATIONS='[["kotlinWorkflowHostTests"], ["check"]]' run "$repository_root/actions/gradle/run.sh"
+  [ "$status" -eq 0 ]
+  [ "$(sed -n 1p "$workspace/gradle-invocations")" = "kotlinWorkflowHostTests --init-script $repository_root/actions/gradle/host-tests.init.gradle.kts" ]
+  [ "$(sed -n 2p "$workspace/gradle-invocations")" = "check" ]
+  [ -f "$repository_root/actions/gradle/host-tests.init.gradle.kts" ]
+}
+
+@test "the host tests of one project bring the init script too" {
+  fake_gradlew
+  KW_INVOCATIONS='[[":lib:kotlinWorkflowHostTests", "--continue"]]' run "$repository_root/actions/gradle/run.sh"
+  [ "$status" -eq 0 ]
+  [[ "$(cat "$workspace/gradle-invocations")" == *"--init-script $repository_root/actions/gradle/host-tests.init.gradle.kts" ]]
+}
+
 @test "an empty invocation runs nothing" {
   fake_gradlew
   KW_INVOCATIONS='[[], ["check"]]' run "$repository_root/actions/gradle/run.sh"

@@ -18,6 +18,9 @@ gradle:
   validate-wrappers: true
   # Only pushes to these branches write the Gradle cache. Everything else reads it.
   cache-write-branches: [main, develop]
+  # The branches on which a further check leg, such as macOS or Windows, writes the cache of its
+  # runner. Saving the cache costs such a leg one or two minutes, so it reads what main saved.
+  cache-write-secondary: [main]
 
 working-directory: "."
 
@@ -170,6 +173,12 @@ check:
   tasks: [check]
   # Further tasks of the primary leg, in the same invocation, such as koverXmlReport.
   primary-tasks: []
+  # The tasks of every further leg, in place of tasks and primary-tasks. kotlinWorkflowHostTests
+  # runs the JVM tests and the native tests of the runner's own platform, and links no other
+  # platform: what the primary leg already checks, Detekt, the API dump, JS and Wasm tests and
+  # the assurance gate, is not done again. A project whose check differs per runner, such as a
+  # JNI library built with MSVC on Windows, sets [check].
+  secondary-tasks: [kotlinWorkflowHostTests]
   # Further Gradle invocations after the first, each a list of tasks, such as [[integrationTest]].
   invocations: []
   fetch-depth: 0

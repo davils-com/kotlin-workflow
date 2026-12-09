@@ -1,8 +1,9 @@
 name: Check
 
 # Builds and verifies a project on every runner of the matrix, in one Gradle invocation per
-# runner. The first runner is the primary leg: it alone runs the primary tasks, sends SARIF to
-# code scanning and writes the summary.
+# runner. The first runner is the primary leg: it alone runs check.tasks with the primary tasks,
+# sends SARIF to code scanning and writes the summary. A further leg runs check.secondary-tasks,
+# by default the tests only its platform can run.
 #
 # This workflow declares no secret, so none can reach the code it builds.
 #
@@ -83,21 +84,23 @@ jobs:
           persist-credentials: false
           fetch-depth: ${{ fromJSON(env.KW_CONFIG).check.fetch-depth }}
 
+      # A further leg writes the cache of its runner only where gradle.cache-write-secondary says.
       - name: Set up
         uses: $/actions/setup
         with:
           config: ${{ env.KW_CONFIG }}
-          cache: ${{ fromJSON(env.KW_CONFIG).run.cache-mode }}
+          cache: ${{ matrix.cache-mode || fromJSON(env.KW_CONFIG).run.cache-mode }}
 
-      # The primary tasks ride the first invocation of the primary leg, so that a coverage report
-      # costs no second test run. Further invocations follow on every leg.
+      # The first invocation runs the tasks of the leg: on the primary leg check.tasks and
+      # check.primary-tasks, so that a coverage report costs no second test run, on a further leg
+      # check.secondary-tasks. Further invocations follow on every leg.
       - name: Choose the invocations
         id: invocations
         env:
-          KW_PRIMARY: ${{ matrix.primary }}
+          KW_TASKS: ${{ toJSON(matrix.tasks) }}
         run: |
-          invocations="$(jq --compact-output --argjson primary "$KW_PRIMARY" \
-            '[.check.tasks + (if $primary then .check["primary-tasks"] else [] end)] + .check.invocations' <<<"$KW_CONFIG" | tr -d '\r')"
+          invocations="$(jq --compact-output --argjson tasks "$KW_TASKS" \
+            '[$tasks // .check.tasks] + .check.invocations' <<<"$KW_CONFIG" | tr -d '\r')"
           echo "invocations=$invocations" >>"$GITHUB_OUTPUT"
 
       # The token of the job reads the repository and writes code scanning. Without it a build

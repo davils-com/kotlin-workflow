@@ -768,3 +768,67 @@ publish: { retries: 11 }'
   [ "$(config '.run["watch-budget"]')" = "75" ]
   [ "$(config '.run["watch-timeout"]')" = "80" ]
 }
+
+@test "a further leg runs the host tests and the primary leg the whole check" {
+  push_to develop
+  export KW_CONFIG='check: { primary-tasks: [koverXmlReport] }'
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(output_value matrix | jq --compact-output '[.[].tasks]')" = '[["check","koverXmlReport"],["kotlinWorkflowHostTests"],["kotlinWorkflowHostTests"]]' ]
+}
+
+@test "a project runs its whole check on every leg" {
+  push_to develop
+  export KW_CONFIG='check: { secondary-tasks: [check] }'
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(output_value matrix | jq --compact-output '[.[].tasks]')" = '[["check"],["check"],["check"]]' ]
+}
+
+@test "the tasks of a further leg are part of the fingerprint" {
+  push_to develop
+  plan
+  [ "$status" -eq 0 ]
+  base="$(output_value fingerprint)"
+  requirement="$(output_value requirement)"
+  : >"$GITHUB_OUTPUT"
+  echo 'check: { secondary-tasks: [check] }' >"$KW_CONFIG_FILE"
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(output_value fingerprint)" != "$base" ]
+  [ "$(output_value requirement)" = "$requirement" ]
+}
+
+@test "a further leg writes its cache on main only" {
+  push_to develop
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(output_value matrix | jq --compact-output '[.[]["cache-mode"]]')" = '["read-write","read-only","read-only"]' ]
+  : >"$GITHUB_OUTPUT"
+  push_to main
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(output_value matrix | jq --compact-output '[.[]["cache-mode"]]')" = '["read-write","read-write","read-write"]' ]
+}
+
+@test "a pull request writes no cache on any leg" {
+  pull_request
+  export KW_CONFIG='policy: { pull-request: { os: [ubuntu-latest, macos-latest] } }'
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(output_value matrix | jq --compact-output '[.[]["cache-mode"]]')" = '["read-only","read-only"]' ]
+}
+
+@test "where further legs write the cache leaves the fingerprint alone" {
+  push_to develop
+  plan
+  [ "$status" -eq 0 ]
+  base="$(output_value fingerprint)"
+  : >"$GITHUB_OUTPUT"
+  echo 'gradle: { cache-write-secondary: [main, develop] }' >"$KW_CONFIG_FILE"
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(output_value fingerprint)" = "$base" ]
+  [ "$(output_value matrix | jq --raw-output '.[1]["cache-mode"]')" = "read-write" ]
+}
+
