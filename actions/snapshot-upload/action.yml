@@ -1,0 +1,31 @@
+name: Snapshot upload
+description: >-
+  Takes a snapshot that a job without secrets staged up to the snapshots repository, file by file,
+  without starting a build.
+
+inputs:
+  config:
+    description: The resolved configuration as JSON.
+    required: true
+  directory:
+    description: The directory of the staged snapshot.
+    required: true
+  maven-username:
+    description: The name of the repository token.
+    required: true
+  maven-password:
+    description: The secret of the repository token.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Upload
+      shell: bash
+      env:
+        KW_ACTION_PATH: ${{ github.action_path }}
+        KW_CONFIG: ${{ inputs.config }}
+        KW_STAGED: ${{ inputs.directory }}
+        KW_MAVEN_USERNAME: ${{ inputs.maven-username }}
+        KW_MAVEN_PASSWORD: ${{ inputs.maven-password }}
+      run: '"$KW_ACTION_PATH/upload.sh"'

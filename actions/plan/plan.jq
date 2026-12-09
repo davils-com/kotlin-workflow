@@ -3,7 +3,7 @@
 # $refName, $cron, $draft, $stagesInput, $dryRun, $sha, $repository, $workflowRepository,
 # $workflowSha (strings), $changed (array of paths or null).
 
-def stage_names: ["dependencies", "check", "security", "snapshot", "release", "docs", "benchmark"];
+def stage_names: ["dependencies", "check", "security", "snapshot", "release", "benchmark"];
 
 def native_platforms: ["linux", "windows", "macos"] | map(. as $os | ["x86_64", "aarch64"] | map($os + "-" + .)) | add;
 
@@ -94,7 +94,7 @@ def native_problems:
     (if ($n.runners | length) > 0 and ($n["stage-task"] | length) == 0 then "native.stage-task: empty, but native.runners lists runners" else empty end),
     (if ($n.runners | length) > 0 and ($n["stage-directory"] | length) == 0 then "native.stage-directory: empty, but native.runners lists runners" else empty end);
 
-def freeform($rel): ($rel == ["env"]) or ($rel == ["schedule", "crons"]);
+def freeform($rel): ($rel == ["env"]) or ($rel == ["schedule", "crons"]) or ($rel == ["timeout", "check-os"]);
 
 def is_overrides($rel): ($rel | length) == 3 and $rel[0] == "policy" and $rel[2] == "overrides";
 
@@ -172,7 +172,7 @@ def fingerprint_input($config):
     jdk: $config.jdk,
     "runs-on": $config["runs-on"],
     "working-directory": $config["working-directory"],
-    gradle: ($config.gradle | del(.["cache-write-branches"])),
+    gradle: ($config.gradle | del(.["cache-write-branches"]) | del(.["cache-write-secondary"])),
     env: ($config.env | del(.[$config.release["version-env"]])),
     tools: $config.tools,
     native: $config.native,
@@ -180,12 +180,41 @@ def fingerprint_input($config):
   }
   | canonical;
 
-def os_matrix:
-  to_entries
+# Whole numbers of minutes that some options need, and the upload modes of a release.
+def whole($value; $min; $max): ($value | type) == "number" and $value >= $min and $value <= $max and $value == ($value | floor);
+
+def option_problems:
+  (.timeout["check-os"] | to_entries[]
+   | select(whole(.value; 1; 360) | not)
+   | "timeout.check-os.\(.key): expected a whole number of minutes from 1 to 360, got \(.value)"),
+  (if whole(.timeout.queue; 0; 360) then empty
+   else "timeout.queue: expected a whole number of minutes from 0 to 360, got \(.timeout.queue)" end),
+  (.release.upload.mode as $mode | if (["staged", "gradle"] | index($mode)) == null
+   then "release.upload.mode: '\(.release.upload.mode)' is not one of staged, gradle" else empty end),
+  (if whole(.release.upload.retries; 0; 20) then empty
+   else "release.upload.retries: expected a whole number from 0 to 20, got \(.release.upload.retries)" end),
+  (if whole(.release.upload["backoff-seconds"]; 0; 300) then empty
+   else "release.upload.backoff-seconds: expected a whole number from 0 to 300, got \(.release.upload["backoff-seconds"])" end),
+  (if whole(.release.upload.threads; 1; 32) then empty
+   else "release.upload.threads: expected a whole number from 1 to 32, got \(.release.upload.threads)" end),
+  (if whole(.publish.retries; 0; 10) then empty
+   else "publish.retries: expected a whole number from 0 to 10, got \(.publish.retries)" end);
+
+# A leg takes the timeout of its runner label from timeout.check-os, or timeout.check. The primary
+# leg runs check.tasks and check.primary-tasks and writes the cache where gradle.cache-write-branches
+# lets it; a further leg runs check.secondary-tasks and writes the cache only where
+# gradle.cache-write-secondary lets it.
+def os_matrix($config; $cacheMode; $secondaryCacheMode):
+  $config.timeout as $timeout
+  | to_entries
   | map(.key as $index | .value
         | if type == "string" then {name: ., "runs-on": .}
           else {name: (.name // (.["runs-on"] | tostring)), "runs-on": .["runs-on"]} end
-        | . + {primary: ($index == 0)});
+        | . + {primary: ($index == 0)}
+        | .timeout = ((.["runs-on"] | if type == "string" then $timeout["check-os"][.] else null end) // $timeout.check)
+        | .tasks = (if .primary then $config.check.tasks + $config.check["primary-tasks"]
+                    else $config.check["secondary-tasks"] end)
+        | .["cache-mode"] = (if .primary then $cacheMode else $secondaryCacheMode end));
 
 ($defaults) as $d
 | ($file // {}) as $f
@@ -215,7 +244,7 @@ def os_matrix:
                and ([$changed[] | . as $path | any($ignored[]; . as $re | $path | test($re))] | all)) as $onlyIgnored
             | ($draft == "true" and ($merged["pull-request"].drafts | not)) as $skippedDraft
             | (if $skippedDraft then []
-               elif $filtered and $onlyIgnored and ($stagesInput | length) == 0 then ($wanted | map(select(. == "docs")))
+               elif $filtered and $onlyIgnored and ($stagesInput | length) == 0 then []
                else $wanted end) as $stages
             | ([$stages[] | select(. == "snapshot" or . == "release")]) as $publishing
             | (if ($publishing | length) > 0 and ($stages | index("check")) == null
@@ -226,13 +255,17 @@ def os_matrix:
                then ["check.reuse.wait-minutes: expected a whole number from 0 to 300, got \($wait)"]
                else [] end) as $reuseErrors
             | (($merged | argument_problems) + ($merged | environment_problems)) as $verificationErrors
-            | if ($stageErrors + $reuseErrors + $verificationErrors | length) > 0 then {errors: ($stageErrors + $reuseErrors + $verificationErrors)}
+            | [$merged | option_problems] as $optionErrors
+            | ($stageErrors + $reuseErrors + $verificationErrors + $optionErrors) as $allErrors
+            | if ($allErrors | length) > 0 then {errors: $allErrors}
               else
             (if $event == "tag" then released_version($merged) else "" end) as $version
             | (if ($merged.native.runners | length) > 0 then $merged.native.stages else [] end) as $nativeStages
             | any($nativeStages[]; . as $name | $stages | index($name) != null) as $native
             | (if (($event | startswith("push-")) and ($merged.gradle["cache-write-branches"] | index($refName) != null))
                then "read-write" else "read-only" end) as $cacheMode
+            | (if (($event | startswith("push-")) and ($merged.gradle["cache-write-secondary"] | index($refName) != null))
+               then "read-write" else "read-only" end) as $secondaryCacheMode
             | ($merged
                | if $dryRun == "true" then .release["dry-run"] = true else . end
                | .publish["runs-on"] = (if (.publish["runs-on"] | length) > 0 then .publish["runs-on"] else .["runs-on"] end)
@@ -245,10 +278,13 @@ def os_matrix:
                    "ref-name": $refName,
                    "native-stages": $nativeStages,
                    "reuse-timeout": ($wait + 10),
+                   # The watch of the queue outlasts the wait for an earlier check and the queue.
+                   "watch-budget": ($wait + .timeout.queue + 15),
+                   "watch-timeout": ($wait + .timeout.queue + 20),
                    "catalog-changed": ($changed == null
                      or ([.dependencies.catalog] + .dependencies.triggers | any(. as $path | $changed | index($path) != null)))
                  }) as $config
-            | ($policy.os | os_matrix) as $matrix
+            | ($policy.os | os_matrix($config; $cacheMode; $secondaryCacheMode)) as $matrix
             | ($sha != "" and $repository != "" and $workflowRepository != "" and $workflowSha != "") as $identified
             | {
                 config: $config,

@@ -18,6 +18,9 @@ gradle:
   validate-wrappers: true
   # Only pushes to these branches write the Gradle cache. Everything else reads it.
   cache-write-branches: [main, develop]
+  # The branches on which a further check leg, such as macOS or Windows, writes the cache of its
+  # runner. Saving the cache costs such a leg one or two minutes, so it reads what main saved.
+  cache-write-secondary: [main]
 
 working-directory: "."
 
@@ -32,11 +35,18 @@ env: {}
 timeout:
   plan: 5
   check: 45
+  # The timeout of a check leg on one runner, by its label, in place of `check`. A runner that is
+  # not listed takes `check`.
+  check-os:
+    macos-latest: 60
+  # How long a leg of the check may wait for its runner, in minutes. A job that waits for a runner
+  # never times out on its own, and the account may run only a few macOS jobs at a time; past this
+  # the run is cancelled and names the runner it waited for. 0 waits without a limit.
+  queue: 30
   security: 30
   snapshot: 30
   release: 45
   native: 45
-  docs: 20
   benchmark: 45
 
 retention:
@@ -71,7 +81,7 @@ branches:
   develop: develop
 
 paths:
-  # A push or pull request that changes nothing but these files skips every stage except docs.
+  # A push or pull request that changes nothing but these files skips every stage.
   ignore: ["**/*.md", "docs/**", "LICENSE"]
 
 pull-request:
@@ -85,6 +95,10 @@ schedule:
 
 # What runs for which event. `os` lists the runners of the check stage; the first one is the
 # primary leg, which alone uploads reports. `overrides` is merged over the whole configuration.
+# A push to develop or main and a tag check on Linux, Windows and macOS, the hosts of every
+# Kotlin/Native target; a pull request and everything else on Linux alone. A tag takes the verdict
+# of main, which checked on the same runners. A leg that waits for its runner longer than
+# timeout.queue cancels the run.
 policy:
   pull-request:
     stages: [dependencies, check, security]
@@ -96,15 +110,15 @@ policy:
         sbom: { enabled: false }
   push-develop:
     stages: [check, snapshot, security]
-    os: [ubuntu-latest]
+    os: [ubuntu-latest, windows-latest, macos-latest]
     overrides:
       security:
         gradle: { enabled: false }
         repository-scan: { enabled: false }
         sbom: { enabled: false }
   push-main:
-    stages: [check, docs]
-    os: [ubuntu-latest]
+    stages: [check]
+    os: [ubuntu-latest, windows-latest, macos-latest]
     overrides: {}
   push-other:
     stages: [check]
@@ -112,7 +126,7 @@ policy:
     overrides: {}
   tag:
     stages: [check, release]
-    os: [ubuntu-latest]
+    os: [ubuntu-latest, windows-latest, macos-latest]
     overrides: {}
   schedule:
     stages: [security]
@@ -158,6 +172,12 @@ check:
   tasks: [check]
   # Further tasks of the primary leg, in the same invocation, such as koverXmlReport.
   primary-tasks: []
+  # The tasks of every further leg, in place of tasks and primary-tasks. kotlinWorkflowHostTests
+  # runs the JVM tests and the native tests of the runner's own platform, and links no other
+  # platform: what the primary leg already checks, Detekt, the API dump, JS and Wasm tests and
+  # the assurance gate, is not done again. A project whose check differs per runner, such as a
+  # JNI library built with MSVC on Windows, sets [check].
+  secondary-tasks: [kotlinWorkflowHostTests]
   # Further Gradle invocations after the first, each a list of tasks, such as [[integrationTest]].
   invocations: []
   fetch-depth: 0
@@ -187,8 +207,7 @@ check:
     artifacts: ["**/build/libs/*.jar"]
   # A commit is checked once. A push to main and a tag take the verdict of an earlier run of the
   # same workflow for the same commit, a push to develop or to main, when that run checked the same
-  # configuration on at least the same runners; anything in doubt checks in full. See
-  # docs/topics/Workflows.md.
+  # configuration on at least the same runners; anything in doubt checks in full.
   reuse:
     enabled: true
     # How long to wait for the check of an earlier run that is still going, before checking here.
@@ -234,6 +253,10 @@ publish:
   build-tasks: [assemble]
   # Run in this order, one Gradle invocation each, with the secrets in scope.
   tasks: [publishAllPublicationsToDavilsRepository]
+  # How often an upload through Gradle is tried again after it failed, such as on a connection that
+  # was reset. Only a snapshot and a release with `release.upload.mode: gradle` upload through
+  # Gradle; a snapshot repository takes the same files again, a release repository does not.
+  retries: 2
   # The runner of the jobs that build and publish: the preflight and the upload of a release and the
   # upload of a snapshot. Empty means `runs-on`. A Kotlin/Native library that targets macOS
   # publishes from macos-latest, because only macOS builds every target of its release.
@@ -269,6 +292,21 @@ release:
     reject-snapshot: true
   # Looks every publication up in the repository first and uploads what is missing.
   preflight: true
+  upload:
+    # staged: Gradle publishes into a directory of the build, and every file goes up on its own,
+    # tried again on a network error, the metadata of a publication last. A release that broke
+    # off is resumed by running it again: a file the repository holds unchanged is skipped, one
+    # that differs stops the release. gradle: Gradle uploads to the repository directly, and a
+    # release that broke off half way cannot be released any more.
+    mode: staged
+    # How often one file is tried again after a network error, a 5xx or a 429.
+    retries: 4
+    # The wait before the first retry, doubled for every further one.
+    backoff-seconds: 5
+    # How many files go up at a time. A file waits for its signature and checksums, and the POMs
+    # wait for every other file. The upload of a snapshot uses retries, backoff-seconds and threads
+    # too.
+    threads: 8
   publications:
     # auto asks Gradle for the publications; explicit uses `list`.
     discovery: auto
@@ -331,20 +369,6 @@ native:
   # Added to `publish.build-tasks` while the natives are published, so that a stage that does not
   # fit the build stops it before any secret exists.
   build-tasks: [kreateJniNativeJars]
-
-docs:
-  # none, dokka or writerside
-  engine: none
-  dokka:
-    tasks: [dokkaGenerate]
-    output: build/dokka/html
-  writerside:
-    instance: ""
-    docker-version: ""
-    check: true
-  pages:
-    enabled: true
-    environment: github-pages
 
 benchmark:
   tasks: [kreateBenchmarkCheck]

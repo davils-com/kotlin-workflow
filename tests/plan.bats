@@ -208,14 +208,26 @@ YAML
   grep -q "only ignored paths changed" "$GITHUB_STEP_SUMMARY"
 }
 
-@test "a change of documentation on main still builds the docs" {
+@test "a change of documentation on main runs nothing" {
   push_to main
-  printf 'docs/topics/Home.md\n' >"$workspace/changed"
+  printf 'README.md\n' >"$workspace/changed"
   export KW_CHANGED_FILES="$workspace/changed"
   plan
   [ "$status" -eq 0 ]
-  [ "$(stage check)" = "false" ]
-  [ "$(stage docs)" = "true" ]
+  [ "$(output_value stages | jq '[.[] | select(.)] | length')" = "0" ]
+}
+
+@test "the docs stage is gone" {
+  export KW_EVENT_NAME=workflow_dispatch KW_REF=refs/heads/develop KW_REF_NAME=develop
+  export KW_STAGES='check, docs'
+  plan
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"unknown stage: docs"* ]]
+  : >"$GITHUB_OUTPUT"
+  unset KW_STAGES
+  echo 'docs: { engine: dokka }' >"$KW_CONFIG_FILE"
+  plan
+  [ "$status" -ne 0 ]
 }
 
 @test "one changed source file keeps every stage" {
@@ -267,11 +279,11 @@ YAML
 
 @test "the stages input replaces the policy and is validated" {
   export KW_EVENT_NAME=workflow_dispatch KW_REF=refs/heads/develop KW_REF_NAME=develop
-  export KW_STAGES='check, release, docs'
+  export KW_STAGES='check, release, benchmark'
   plan
   [ "$status" -eq 0 ]
   [ "$(stage release)" = "true" ]
-  [ "$(stage docs)" = "true" ]
+  [ "$(stage benchmark)" = "true" ]
   [ "$(stage check)" = "true" ]
   [ "$(stage security)" = "false" ]
   : >"$GITHUB_OUTPUT"
@@ -347,7 +359,7 @@ YAML
 
 @test "publishing without the check stage is refused" {
   export KW_EVENT_NAME=workflow_dispatch KW_REF=refs/heads/develop KW_REF_NAME=develop
-  export KW_STAGES='release, docs'
+  export KW_STAGES='release, benchmark'
   plan
   [ "$status" -eq 1 ]
   [[ "$output" == *"release publishes only what a check verified"* ]]
@@ -499,7 +511,7 @@ YAML
 }
 
 @test "a push to main without the check stage looks for no verdict" {
-  echo 'policy: { push-main: { stages: [docs] } }' >"$KW_CONFIG_FILE"
+  echo 'policy: { push-main: { stages: [benchmark] } }' >"$KW_CONFIG_FILE"
   push_to main
   plan
   [ "$(output_value reuse)" = "false" ]
@@ -666,3 +678,177 @@ YAML
   [ "$status" -eq 0 ]
   [ "$(output_value fingerprint)" = "$base" ]
 }
+
+@test "a leg takes the timeout of its runner, or the timeout of the check" {
+  push_to develop
+  export KW_CONFIG='policy: { push-develop: { os: [ubuntu-latest, macos-latest, { name: arm, runs-on: [self-hosted, arm64] }] } }'
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(output_value matrix | jq --raw-output '.[0].timeout')" = "45" ]
+  [ "$(output_value matrix | jq --raw-output '.[1].timeout')" = "60" ]
+  [ "$(output_value matrix | jq --raw-output '.[2].timeout')" = "45" ]
+}
+
+@test "a project sets the timeout of further runners and keeps the default of macOS" {
+  push_to develop
+  export KW_CONFIG='timeout: { check: 30, check-os: { windows-latest: 50 } }
+policy: { push-develop: { os: [ubuntu-latest, windows-latest, macos-latest] } }'
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(output_value matrix | jq --compact-output '[.[].timeout]')" = "[30,50,60]" ]
+}
+
+@test "the timeout of a leg leaves the fingerprint and the requirement alone" {
+  push_to develop
+  plan
+  [ "$status" -eq 0 ]
+  base="$(output_value fingerprint)"
+  requirement="$(output_value requirement)"
+  : >"$GITHUB_OUTPUT"
+  echo 'timeout: { check-os: { ubuntu-latest: 90 } }' >"$KW_CONFIG_FILE"
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(output_value fingerprint)" = "$base" ]
+  [ "$(output_value requirement)" = "$requirement" ]
+  [[ "$requirement" != *timeout* ]]
+}
+
+@test "the new options are validated" {
+  push_to develop
+  export KW_CONFIG='timeout: { queue: -1, check-os: { macos-latest: 0, windows-latest: two } }
+release: { upload: { mode: fast, retries: 1.5, backoff-seconds: 301 } }
+publish: { retries: 11 }'
+  plan
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"timeout.check-os.macos-latest: expected a whole number of minutes from 1 to 360, got 0"* ]]
+  [[ "$output" == *"timeout.check-os.windows-latest: expected a whole number"* ]]
+  [[ "$output" == *"timeout.queue: expected a whole number of minutes from 0 to 360, got -1"* ]]
+  [[ "$output" == *"release.upload.mode: 'fast' is not one of staged, gradle"* ]]
+  [[ "$output" == *"release.upload.retries: expected a whole number from 0 to 20, got 1.5"* ]]
+  [[ "$output" == *"release.upload.backoff-seconds: expected a whole number from 0 to 300, got 301"* ]]
+  [[ "$output" == *"publish.retries: expected a whole number from 0 to 10, got 11"* ]]
+}
+
+@test "a release uploads staged unless the project asks for Gradle" {
+  tag 1.0.0
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(config '.release.upload.mode')" = "staged" ]
+  : >"$GITHUB_OUTPUT"
+  export KW_CONFIG='release: { upload: { mode: gradle } }'
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(config '.release.upload.mode')" = "gradle" ]
+}
+
+@test "develop, main and a tag check on Linux, Windows and macOS by default, everything else on Linux" {
+  local event
+  for event in "push_to develop" "push_to main" "tag 1.0.0"; do
+    : >"$GITHUB_OUTPUT"
+    $event
+    plan
+    [ "$status" -eq 0 ]
+    [ "$(output_value matrix | jq --compact-output '[.[] | .["runs-on"]]')" = '["ubuntu-latest","windows-latest","macos-latest"]' ]
+    [ "$(output_value matrix | jq --compact-output '[.[] | .timeout]')" = '[45,45,60]' ]
+    [ "$(output_value matrix | jq --raw-output '.[0].primary')" = "true" ]
+  done
+  for event in pull_request "push_to feature/x"; do
+    : >"$GITHUB_OUTPUT"
+    $event
+    plan
+    [ "$status" -eq 0 ]
+    [ "$(output_value matrix | jq --compact-output '[.[] | .["runs-on"]]')" = '["ubuntu-latest"]' ]
+  done
+}
+
+@test "a tag asks the verdict for the runners that main checks on" {
+  push_to main
+  plan
+  [ "$status" -eq 0 ]
+  main="$(output_value requirement)"
+  : >"$GITHUB_OUTPUT"
+  tag 1.0.0
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(output_value requirement)" = "$main" ]
+}
+
+@test "the watch of the queue outlasts the wait for an earlier check" {
+  push_to develop
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(config '.run["watch-budget"]')" = "75" ]
+  [ "$(config '.run["watch-timeout"]')" = "80" ]
+}
+
+@test "a further leg runs the host tests and the primary leg the whole check" {
+  push_to develop
+  export KW_CONFIG='check: { primary-tasks: [koverXmlReport] }'
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(output_value matrix | jq --compact-output '[.[].tasks]')" = '[["check","koverXmlReport"],["kotlinWorkflowHostTests"],["kotlinWorkflowHostTests"]]' ]
+}
+
+@test "a project runs its whole check on every leg" {
+  push_to develop
+  export KW_CONFIG='check: { secondary-tasks: [check] }'
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(output_value matrix | jq --compact-output '[.[].tasks]')" = '[["check"],["check"],["check"]]' ]
+}
+
+@test "the tasks of a further leg are part of the fingerprint" {
+  push_to develop
+  plan
+  [ "$status" -eq 0 ]
+  base="$(output_value fingerprint)"
+  requirement="$(output_value requirement)"
+  : >"$GITHUB_OUTPUT"
+  echo 'check: { secondary-tasks: [check] }' >"$KW_CONFIG_FILE"
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(output_value fingerprint)" != "$base" ]
+  [ "$(output_value requirement)" = "$requirement" ]
+}
+
+@test "a further leg writes its cache on main only" {
+  push_to develop
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(output_value matrix | jq --compact-output '[.[]["cache-mode"]]')" = '["read-write","read-only","read-only"]' ]
+  : >"$GITHUB_OUTPUT"
+  push_to main
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(output_value matrix | jq --compact-output '[.[]["cache-mode"]]')" = '["read-write","read-write","read-write"]' ]
+}
+
+@test "a pull request writes no cache on any leg" {
+  pull_request
+  export KW_CONFIG='policy: { pull-request: { os: [ubuntu-latest, macos-latest] } }'
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(output_value matrix | jq --compact-output '[.[]["cache-mode"]]')" = '["read-only","read-only"]' ]
+}
+
+@test "where further legs write the cache leaves the fingerprint alone" {
+  push_to develop
+  plan
+  [ "$status" -eq 0 ]
+  base="$(output_value fingerprint)"
+  : >"$GITHUB_OUTPUT"
+  echo 'gradle: { cache-write-secondary: [main, develop] }' >"$KW_CONFIG_FILE"
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(output_value fingerprint)" = "$base" ]
+  [ "$(output_value matrix | jq --raw-output '.[1]["cache-mode"]')" = "read-write" ]
+}
+
+@test "the number of files that go up at a time is checked" {
+  push_to develop
+  export KW_CONFIG='release: { upload: { threads: 0 } }'
+  plan
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"release.upload.threads: expected a whole number from 1 to 32, got 0"* ]]
+}
+

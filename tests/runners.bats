@@ -12,8 +12,9 @@ snapshot="$repository_root/.github/workflows/snapshot.yml"
   [ "$(yq '.jobs.publish.runs-on' "$release")" = "$publishing" ]
 }
 
-@test "a snapshot uploads on the runner of the publishing jobs" {
-  [ "$(yq '.jobs.publish.runs-on' "$snapshot")" = "$publishing" ]
+@test "a snapshot builds on the runner of the publishing jobs and uploads on the global one" {
+  [ "$(yq '.jobs.stage.runs-on' "$snapshot")" = "$publishing" ]
+  [ "$(yq '.jobs.publish.runs-on' "$snapshot")" = "$global" ]
 }
 
 @test "the smoke test and the GitHub release stay on the global runner" {

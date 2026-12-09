@@ -11,6 +11,8 @@
 #   KW_CONFIGURATION_CACHE  true, false or omit
 #   KW_WORKING_DIRECTORY    where the Gradle wrapper is
 #   KW_GITHUB_TOKEN         a token the build reads as GITHUB_TOKEN; empty passes none
+#
+# An invocation that names kotlinWorkflowHostTests gets host-tests.init.gradle.kts, which adds it.
 
 $ErrorActionPreference = 'Stop'
 
@@ -59,6 +61,11 @@ foreach ($invocation in [System.Text.Json.JsonDocument]::Parse($invocations).Roo
     if (-not [string]::IsNullOrEmpty($argument)) { $arguments.Add($argument) }
   }
   if ($cacheArgument) { $arguments.Add($cacheArgument) }
+  # kotlinWorkflowHostTests comes from an init script of this action.
+  if ($arguments | Where-Object { $_ -eq 'kotlinWorkflowHostTests' -or $_.EndsWith(':kotlinWorkflowHostTests') }) {
+    $arguments.Add('--init-script')
+    $arguments.Add((Join-Path $PSScriptRoot 'host-tests.init.gradle.kts'))
+  }
 
   $commandLine = $arguments.ToArray()
   Write-Output "::group::./gradlew $($commandLine -join ' ')"

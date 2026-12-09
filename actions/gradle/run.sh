@@ -8,6 +8,8 @@
 #   KW_CONFIGURATION_CACHE  true, false or omit
 #   KW_WORKING_DIRECTORY    where the Gradle wrapper is
 #   KW_GITHUB_TOKEN         a token the build reads as GITHUB_TOKEN; empty passes none
+#
+# An invocation that names kotlinWorkflowHostTests gets host-tests.init.gradle.kts, which adds it.
 
 set -euo pipefail
 
@@ -45,6 +47,15 @@ while [ "$index" -lt "$count" ]; do
 
   if [ "${#arguments[@]}" -eq 0 ]; then continue; fi
   if [ -n "$cache_argument" ]; then arguments+=("$cache_argument"); fi
+  # kotlinWorkflowHostTests comes from an init script of this action.
+  for argument in "${arguments[@]}"; do
+    case "$argument" in
+      kotlinWorkflowHostTests | *:kotlinWorkflowHostTests)
+        arguments+=("--init-script" "$here/host-tests.init.gradle.kts")
+        break
+        ;;
+    esac
+  done
 
   echo "::group::./gradlew ${arguments[*]}"
   ./gradlew "${arguments[@]}"

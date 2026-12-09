@@ -13,7 +13,7 @@ repositories grant. In scope is anything that lets a run do more than its caller
 secret that reaches a job which builds untrusted code, a value from an event that is evaluated as
 a script, a reference that is not pinned, a gate that can be passed without meeting its rule.
 
-How the workflows guard against these is described in [docs/security.md](docs/topics/Security.md).
+How the workflows guard against these is described in the header comment of each workflow.
 
 ## Supported versions
 

@@ -26,7 +26,7 @@ context() {
     --arg check "$1" --arg reuse "$2" --arg reused "$3" --arg verdict "$4" --arg tagCheck "$5" \
     --arg tagPlanned "$6" --arg stage "${7:-release}" '
     {results: {plan: "success", dependencies: "skipped", check: $check, reuse: $reuse,
-               verdict: $verdict, "tag-check": $tagCheck},
+               verdict: $verdict, "tag-check": $tagCheck, "snapshot-stage": ($ENV.KW_STAGE_RESULT // "success")},
      outputs: {plan: {stages: ({check: true, snapshot: ($stage == "snapshot"), release: ($stage == "release")} | tojson),
                       "tag-check": $tagPlanned, reuse: "true", fingerprint: "f",
                       config: ({run: {event: "tag"}} | tojson)},
@@ -99,11 +99,11 @@ gate() {
 }
 
 @test "the pipeline passes a release that ran and stages skipped on purpose" {
-  gate '{"plan": {"result": "success"}, "check": {"result": "skipped"}, "reuse": {"result": "success"}, "release": {"result": "success"}, "docs": {"result": "skipped"}}' \
-    '{"check": true, "release": true, "docs": false}'
+  gate '{"plan": {"result": "success"}, "check": {"result": "skipped"}, "reuse": {"result": "success"}, "release": {"result": "success"}, "benchmark": {"result": "skipped"}}' \
+    '{"check": true, "release": true, "benchmark": false}'
   [ "$status" -eq 0 ]
   gate '{"plan": {"result": "success"}, "check": {"result": "skipped"}, "snapshot": {"result": "skipped"}}' \
-    '{"check": false, "snapshot": false, "docs": true}'
+    '{"check": false, "snapshot": false, "benchmark": true}'
   [ "$status" -eq 0 ]
 }
 
@@ -134,3 +134,41 @@ gate() {
 @test "a tag keeps no verdict for later runs" {
   [ "$(yq '.jobs.verdict.steps[0].with.upload' "$workflow")" = "\${{ startsWith(fromJSON(needs.plan.outputs.config).run.event, 'push-') }}" ]
 }
+
+# stage_context <snapshot planned> <dependencies result> <pushed>
+stage_context() {
+  jq --null-input --compact-output --argjson snapshot "$1" --arg dependencies "$2" --arg pushed "$3" '
+    {results: {plan: "success", dependencies: $dependencies},
+     outputs: {plan: {stages: ({snapshot: $snapshot} | tojson)},
+               dependencies: (if $pushed == "" then {} else {pushed: $pushed} end)}}'
+}
+
+@test "the snapshot is built beside the check, before the check has a result" {
+  [ "$(runs snapshot-stage "$(stage_context true skipped '')")" = "true" ]
+  [ "$(yq '.jobs."snapshot-stage".needs | contains(["check"])' "$workflow")" = "false" ]
+  [ "$(yq '.jobs."snapshot-stage".secrets | keys | join(",")' "$workflow")" = "GRADLE_ENCRYPTION_KEY" ]
+}
+
+@test "no snapshot is built when the plan holds none or the dependencies pushed a commit" {
+  [ "$(runs snapshot-stage "$(stage_context false skipped '')")" = "false" ]
+  [ "$(runs snapshot-stage "$(stage_context true success true)")" = "false" ]
+  [ "$(runs snapshot-stage "$(stage_context true failure '')")" = "false" ]
+}
+
+@test "a snapshot whose build failed is not uploaded" {
+  KW_STAGE_RESULT=failure
+  export KW_STAGE_RESULT
+  [ "$(runs snapshot "$(context success skipped '' skipped skipped false snapshot)")" = "false" ]
+}
+
+@test "the key of the configuration cache reaches a build only on a push, and no other secret reaches the check" {
+  local line found=0
+  while IFS= read -r line; do
+    found=$((found + 1))
+    [[ "$line" == *"startsWith(fromJSON("*").run.event, 'push-') && secrets.GRADLE_ENCRYPTION_KEY || ''"* ]]
+  done < <(grep -h 'secrets.GRADLE_ENCRYPTION_KEY' "$repository_root"/.github/workflows/*.yml)
+  [ "$found" -eq 4 ]
+  [ "$(yq '.jobs.check.secrets | keys | join(",")' "$workflow")" = "GRADLE_ENCRYPTION_KEY" ]
+  [ "$(yq '.on.workflow_call.secrets | keys | join(",")' "$repository_root/.github/workflows/check.yml")" = "GRADLE_ENCRYPTION_KEY" ]
+}
+

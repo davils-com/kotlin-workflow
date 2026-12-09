@@ -29,12 +29,11 @@ jobs:
       security-events: write
       id-token: write
       attestations: write
-      pages: write
       pull-requests: read
     with:
       # The whole pipeline, whatever the event: this run tests the workflows, not a change of the
       # fixture.
-      stages: check,security,docs,benchmark
+      stages: check,security,benchmark
       config: |
         working-directory: fixtures/library
         paths:
@@ -55,8 +54,6 @@ jobs:
             enabled: false
           dependency-submission:
             enabled: false
-        docs:
-          engine: none
         benchmark:
           tasks: [help]
           summary: ""
@@ -307,7 +304,8 @@ jobs:
             exit 1
           }
 
-  # Two runners from one line of configuration, and a release that is only rehearsed. The release
+  # Three runners from one line of configuration, macOS among them behind the watchdog of the
+  # queue, and a release that is only rehearsed. The release
   # builds natives on Linux, Windows and Windows on ARM with a stand-in for kreateJniStage and hands
   # them to the build it rehearses; the Windows runners set up Visual Studio first, and the ARM one
   # takes the JDK of Microsoft, as Temurin publishes no JDK 25 for it.
@@ -320,7 +318,6 @@ jobs:
       security-events: write
       id-token: write
       attestations: write
-      pages: write
       pull-requests: read
     with:
       stages: check,release
@@ -328,10 +325,10 @@ jobs:
       config: |
         working-directory: fixtures/library
         policy:
-          push-develop: { os: [ubuntu-latest, windows-latest] }
-          push-main: { os: [ubuntu-latest, windows-latest] }
-          pull-request: { os: [ubuntu-latest, windows-latest] }
-          workflow-dispatch: { os: [ubuntu-latest, windows-latest] }
+          push-develop: { os: [ubuntu-latest, windows-latest, macos-latest] }
+          push-main: { os: [ubuntu-latest, windows-latest, macos-latest] }
+          pull-request: { os: [ubuntu-latest, windows-latest, macos-latest] }
+          workflow-dispatch: { os: [ubuntu-latest, windows-latest, macos-latest] }
         check:
           reports:
             upload: never

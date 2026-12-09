@@ -2,7 +2,7 @@
 
 Reusable GitHub Actions workflows for the Kotlin projects of Davils that build with
 [Kreate](https://github.com/davils-com/kreate): checks, security scans, snapshots and releases to
-`repo.davils.com`, documentation and benchmarks.
+`repo.davils.com`, and benchmarks.
 
 One workflow, `pipeline.yml`, decides from the event what a run does. A pull request is checked,
 a push to `develop` is checked and published as a snapshot, a tag is checked and released, a
@@ -24,7 +24,6 @@ jobs:
       security-events: write
       id-token: write
       attestations: write
-      pages: write
       pull-requests: read
     secrets:
       MAVEN_USERNAME: ${{ secrets.DAVILS_MAVEN_NAME }}
@@ -72,8 +71,8 @@ check:
   primary-tasks: [koverXmlReport]
 
 policy:
-  push-develop:
-    os: [ubuntu-latest, windows-latest]
+  pull-request:
+    os: [ubuntu-latest, windows-latest, macos-latest]
 ```
 
 ## What runs when
@@ -83,7 +82,7 @@ policy:
 | Pull request | check, and a review of the dependencies it changes |
 | Pull request of Dependabot | the lock files and checksums are regenerated first |
 | Push to `develop` | check, snapshot, dependency graph |
-| Push to `main` | check, docs |
+| Push to `main` | check |
 | Tag | check, release |
 | Schedule | security: assurance, Trivy, repository scan, SBOM |
 | Merge queue, manual run | check |
@@ -102,25 +101,16 @@ check.
 | [`native.yml`](.github/workflows/native.yml) | Builds the natives of a JNI library on a runner per platform for a snapshot or a release |
 | [`snapshot.yml`](.github/workflows/snapshot.yml) | Publishes `<version>-SNAPSHOT` to the snapshots repository |
 | [`release.yml`](.github/workflows/release.yml) | Gate, preflight, signed upload, attestations, consumer smoke test, GitHub release |
-| [`docs.yml`](.github/workflows/docs.yml) | Dokka or Writerside to GitHub Pages |
 | [`benchmark.yml`](.github/workflows/benchmark.yml) | Benchmarks against a baseline |
 
 Every stage can be called on its own with the same configuration.
 
-## Documentation
+## Configuration
 
-The documentation is a Writerside project in [`docs`](docs), published to GitHub Pages.
-
-- [Configuration](docs/topics/Configuration.md): the layers, the events and the keys
-- [Workflows](docs/topics/Workflows.md): what each stage does and which permissions it needs
-- [Native libraries](docs/topics/Native-Libraries.md): JNI libraries built per platform and
-  published with the library
-- [Security](docs/topics/Security.md): where secrets exist and where they cannot
-- [Cost](docs/topics/Cost.md): what keeps the runner minutes down
-- [Adoption](docs/topics/Adoption.md): moving a project to these workflows
-- [Releasing](docs/topics/Releasing.md): how this repository is versioned
-- [Dependency updates](docs/topics/Dependency-Updates.md): Dependabot, and how its pull requests repair
-  themselves
+Every option, its default and what it does is in
+[`actions/plan/defaults.yml`](actions/plan/defaults.yml), which is also the schema the plan checks
+a configuration against. The header comment of each workflow says what it does and which
+permissions it needs.
 
 ## Contributing
 

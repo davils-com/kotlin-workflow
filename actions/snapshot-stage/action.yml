@@ -1,0 +1,37 @@
+name: Snapshot stage
+description: >-
+  Builds a snapshot into a directory of the runner, without any secret, counting its build on from
+  the metadata of the snapshots repository, so that a later job only uploads its files.
+
+inputs:
+  config:
+    description: The resolved configuration as JSON.
+    required: true
+  args:
+    description: A JSON list of arguments of every invocation. Empty takes gradle.args of the configuration.
+    default: ''
+  directory:
+    description: The directory to publish into. It is emptied first.
+    required: true
+  configuration-cache:
+    description: true, false or omit, for the invocation that publishes.
+    default: omit
+
+outputs:
+  directory:
+    description: The directory the snapshot was published into.
+    value: ${{ steps.stage.outputs.directory }}
+
+runs:
+  using: composite
+  steps:
+    - name: Stage the snapshot
+      id: stage
+      shell: bash
+      env:
+        KW_ACTION_PATH: ${{ github.action_path }}
+        KW_CONFIG: ${{ inputs.config }}
+        KW_ARGS: ${{ inputs.args }}
+        KW_STAGING_DIRECTORY: ${{ inputs.directory }}
+        KW_CONFIGURATION_CACHE: ${{ inputs.configuration-cache }}
+      run: '"$KW_ACTION_PATH/stage.sh"'
