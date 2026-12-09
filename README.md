@@ -72,8 +72,8 @@ check:
   primary-tasks: [koverXmlReport]
 
 policy:
-  push-develop:
-    os: [ubuntu-latest, windows-latest]
+  pull-request:
+    os: [ubuntu-latest, windows-latest, macos-latest]
 ```
 
 ## What runs when

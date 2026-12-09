@@ -171,9 +171,22 @@ the repaired commit removes the rule again and verifies every dependency.
 
 Permissions: `contents: write`, `actions: write`, `pull-requests: read`. No secrets.
 
+## Waiting for runners
+
+A job that waits for a runner never times out: `timeout-minutes` counts from its start, and an
+account may run only a few macOS jobs at a time. While a leg of the check waits, the snapshot or
+the release behind it waits too, and so does every later run of the branch.
+
+`pipeline.yml` therefore runs the job `watchdog` next to the check. It looks at the legs every 30
+seconds and cancels the run when one has waited longer than `timeout.queue`, 30 minutes by
+default; the error names the runner. A leg whose job does not exist yet, because the check still
+waits for an earlier check of the commit, does not count. `timeout.queue: 0` switches the watch
+off. It needs `actions: write`, which the caller grants already; without it the watch only warns.
+
 ## check.yml
 
-One job per runner of the matrix:
+One job per runner of the matrix, each with the timeout of its runner in `timeout.check-os`,
+60 minutes for `macos-latest` by default, or `timeout.check`:
 
 1. checks out with the configured depth, `0` by default, because Kreate's semantic version check
    and its changelog read tags and history,
@@ -256,7 +269,7 @@ Permissions: `contents: read`, `pull-requests: read`. Secrets: `MAVEN_USERNAME`,
 | Gate | The tag is on `release.gate.branch`, equals the version in `release.gate.version-file`, and is no snapshot |
 | Natives | With `native.runners`: builds the natives of the version on a runner per platform, see [Native libraries](Native-Libraries.md) |
 | Preflight | Lists the publications and looks each one up in the releases repository, without credentials |
-| Publish | Builds without secrets, uploads the missing publications signed, attests provenance, an SBOM and the check. Runs in `release.environment`, which is the approval gate |
+| Publish | Builds without secrets, uploads the missing publications signed, file by file, attests provenance, an SBOM and the check. Runs in `release.environment`, which is the approval gate |
 | Smoke | Downloads every file as a consumer, verifies the attestations, optionally builds a consumer project |
 | GitHub release | Creates the release with generated notes or with the notes of `kreateChangelogNotes`, and names the run that verified the commit |
 
@@ -267,10 +280,33 @@ Its summary names that run and the fingerprint, and with `release.attest.check` 
 `sha256` digest of its configuration, the commit, and the check jobs that passed. The smoke job
 verifies it on the served files.
 
-A releases repository refuses to overwrite a file, so an interrupted release cannot simply run
-again. The preflight tells three states apart: a publication that is missing is uploaded, one
-that is listed in its `maven-metadata.xml` is skipped, and one whose files exist without being
-listed stops the job and names the directory to delete.
+A releases repository refuses to overwrite a file, so an upload that broke off cannot simply run
+again: konfetti 2.1.0 was lost when the connection reset in the middle of a klib, which the
+repository kept. The preflight tells three states apart: a publication that is missing is
+uploaded, one that is listed in its `maven-metadata.xml` is skipped, and one whose version
+directory exists without being listed is partial.
+
+With `release.upload.mode: staged`, the default, a partial publication is resumed. Gradle
+publishes the release into a directory of the runner, with the signing key and without the
+repository token, and every file then goes up on its own:
+
+- A missing file is uploaded, tried again `release.upload.retries` times on a network error, a
+  5xx or a 429, `release.upload.backoff-seconds` apart and doubling, and read back. An upload that
+  broke off is looked up first, so a file the repository stored whole counts as done.
+- A file the repository holds unchanged is skipped. A signature of an earlier run is kept when
+  the signing key made it, because a signature differs on every run.
+- A file the repository holds with other content, or stored incompletely, stops the job: that
+  version cannot be released any more, so release a new one.
+- The `maven-metadata.xml` of every publication goes up last, the root of a multiplatform library
+  after its platforms, merged with the versions the repository lists. A consumer, and the
+  preflight, see a version only once every file of the release exists.
+
+Running the failed job again resumes the release. The build of a resumed release has to make the
+same files as the first one did, which a reproducible build does; Kreate builds reproducibly.
+
+With `release.upload.mode: gradle` Gradle uploads to the repository directly, as before 2.0.0: a
+partial publication stops the job, and its version is lost. An upload through Gradle, and that of
+a snapshot, is tried again `publish.retries` times.
 
 `release.publications.discovery: auto` asks Gradle for the publications of every project of the
 build. A composite build, or a build that needs a fixed order, lists them with `explicit`.

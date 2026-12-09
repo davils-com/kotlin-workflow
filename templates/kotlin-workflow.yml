@@ -21,9 +21,8 @@ version: 1
 # Which stages an event starts and on which runners. `overrides` changes any other key for
 # that event alone.
 # policy:
-#   push-develop:
-#     os: [ubuntu-latest, windows-latest]
 #   pull-request:
+#     os: [ubuntu-latest, windows-latest, macos-latest]
 #     overrides:
 #       check:
 #         reports: { upload: always }

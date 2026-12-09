@@ -37,3 +37,12 @@ run of `develop` checks the commit, and the runs of `main` and of the tag take i
 of checking it twice more. Push `main` and the tag after the check of `develop` is green; a run
 that comes earlier waits up to `check.reuse.wait-minutes` and then checks itself. See
 [One check per commit](Workflows.md#one-check-per-commit).
+
+## When a release breaks off
+
+Run the failed job again. A staged upload, the default, skips every file the repository already
+holds unchanged and uploads the rest, so a release that broke off on a network error is resumed;
+see [release.yml](Workflows.md#release-yml). When the repository holds a file of the version with
+other content, or a file it stored incompletely, the job says so: that version cannot be released
+any more, because a release repository refuses to overwrite a file. Release the next patch
+version instead, and leave the tag of the lost one as it is.

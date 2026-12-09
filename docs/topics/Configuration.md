@@ -38,7 +38,7 @@ The plan turns the GitHub event into one of eight names, and each has a policy:
 policy:
   push-develop:
     stages: [check, snapshot, security]
-    os: [ubuntu-latest, windows-latest]
+    os: [ubuntu-latest, windows-latest, macos-latest]
     overrides:
       check:
         reproducible: { enabled: true }
@@ -48,7 +48,11 @@ policy:
   `benchmark`.
 - `os` lists the runners of the check stage. The first is the primary leg: it alone runs
   `check.primary-tasks`, sends SARIF to code scanning and writes the summary. An entry is a
-  runner label, or `{name: ..., runs-on: [...]}` for a set of labels.
+  runner label, or `{name: ..., runs-on: [...]}` for a set of labels. A push to `develop` or
+  `main` and a tag check on `ubuntu-latest`, `windows-latest` and `macos-latest` by default, every
+  other event on `ubuntu-latest`. A list replaces the default as a whole. A leg that waits longer
+  than `timeout.queue` for its runner cancels the run; see
+  [Waiting for runners](Workflows.md#waiting-for-runners).
 - `overrides` changes any other key for this event. It cannot change `policy` or `version`.
 
 The triggers themselves stay in the workflow file of the project. GitHub reads `on:` before any
@@ -95,8 +99,9 @@ refuses an unknown platform, a platform listed twice and an entry without a runn
 ## Kotlin/Native targets
 
 A Kotlin Multiplatform release publishes every target from one Gradle build, because the module
-metadata of the library names every target. Only macOS can be relied on to build the klib of
-`macosArm64`, so `publish.runs-on` moves the jobs that build and publish to their own runner: the
+metadata of the library names every target. Kotlin compiles the klib of an Apple target on Linux
+too, as the release of konfetti 2.1.0 did, but only macOS links and tests it. When a build needs
+macOS to publish, `publish.runs-on` moves the jobs that build and publish to their own runner: the
 preflight and the upload of a release and the upload of a snapshot, together with the consumer
 build that a snapshot runs after its upload. Empty, the default, means `runs-on`. The smoke test
 of a release, the GitHub release and every other job stay on `runs-on`. The runner of the
@@ -109,14 +114,11 @@ A publishing job on macOS waits for a macOS runner, and every later snapshot or 
 branch waits behind it; see [Cost](Cost.md) before you choose it.
 
 The tests of a native target run only on a host of that target. Every leg of the check runs the
-full `check`, and Kotlin skips the tests of the targets its host cannot run, so a leg for each
-operating system covers `linuxX64`, `macosArm64` and `mingwX64`:
+full `check`, and Kotlin skips the tests of the targets its host cannot run, so the default legs
+of `develop`, `main` and a tag, one for each operating system, cover `linuxX64`, `macosArm64` and
+`mingwX64`. A build that publishes from macOS adds:
 
 ```yaml
-policy:
-  push-develop: { os: [ubuntu-latest, macos-latest, windows-latest] }
-  push-main: { os: [ubuntu-latest, macos-latest, windows-latest] }
-  tag: { os: [ubuntu-latest, macos-latest, windows-latest] }
 publish:
   runs-on: macos-latest
 ```
