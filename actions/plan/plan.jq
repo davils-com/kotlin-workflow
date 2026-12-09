@@ -267,6 +267,9 @@ def os_matrix($timeout):
                    "ref-name": $refName,
                    "native-stages": $nativeStages,
                    "reuse-timeout": ($wait + 10),
+                   # The watch of the queue outlasts the wait for an earlier check and the queue.
+                   "watch-budget": ($wait + .timeout.queue + 15),
+                   "watch-timeout": ($wait + .timeout.queue + 20),
                    "catalog-changed": ($changed == null
                      or ([.dependencies.catalog] + .dependencies.triggers | any(. as $path | $changed | index($path) != null)))
                  }) as $config

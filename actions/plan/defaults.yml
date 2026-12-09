@@ -93,6 +93,10 @@ schedule:
 
 # What runs for which event. `os` lists the runners of the check stage; the first one is the
 # primary leg, which alone uploads reports. `overrides` is merged over the whole configuration.
+# A push to develop or main and a tag check on Linux, Windows and macOS, the hosts of every
+# Kotlin/Native target; a pull request and everything else on Linux alone. A tag takes the verdict
+# of main, which checked on the same runners. A leg that waits for its runner longer than
+# timeout.queue cancels the run.
 policy:
   pull-request:
     stages: [dependencies, check, security]
@@ -104,7 +108,7 @@ policy:
         sbom: { enabled: false }
   push-develop:
     stages: [check, snapshot, security]
-    os: [ubuntu-latest]
+    os: [ubuntu-latest, windows-latest, macos-latest]
     overrides:
       security:
         gradle: { enabled: false }
@@ -112,7 +116,7 @@ policy:
         sbom: { enabled: false }
   push-main:
     stages: [check, docs]
-    os: [ubuntu-latest]
+    os: [ubuntu-latest, windows-latest, macos-latest]
     overrides: {}
   push-other:
     stages: [check]
@@ -120,7 +124,7 @@ policy:
     overrides: {}
   tag:
     stages: [check, release]
-    os: [ubuntu-latest]
+    os: [ubuntu-latest, windows-latest, macos-latest]
     overrides: {}
   schedule:
     stages: [security]

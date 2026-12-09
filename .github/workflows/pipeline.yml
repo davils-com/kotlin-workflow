@@ -159,6 +159,30 @@ jobs:
       plan: ${{ needs.plan.outputs.config }}
       matrix: ${{ needs.plan.outputs.matrix }}
 
+  # A job that waits for a runner never times out on its own. This one cancels the run when a leg
+  # of the check waits longer than timeout.queue, such as a macOS leg the account has no free
+  # runner for, instead of holding every later run of the branch.
+  watchdog:
+    name: Watch the queue of the check
+    needs: [plan, dependencies, reuse]
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success'
+          && needs.dependencies.result != 'failure' && needs.dependencies.outputs.pushed != 'true'
+          && needs.reuse.outputs.check-reused != 'true'
+          && fromJSON(needs.plan.outputs.stages).check
+          && fromJSON(needs.plan.outputs.config).timeout.queue > 0 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ fromJSON(needs.plan.outputs.config).run.watch-timeout }}
+    permissions:
+      actions: write
+    steps:
+      - name: Watch the wait for runners
+        uses: $/actions/check-watchdog
+        with:
+          config: ${{ needs.plan.outputs.config }}
+          matrix: ${{ needs.plan.outputs.matrix }}
+          token: ${{ github.token }}
+
   # Only a check whose every job succeeded leaves a verdict: every runner of the matrix, the
   # reproducible build and the natives it builds. Pushes to develop and main keep it for the runs
   # after them; a release names it in its attestation, and a tag keeps none.

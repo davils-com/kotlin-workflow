@@ -1,0 +1,31 @@
+name: Check watchdog
+description: >-
+  Cancels the run when a leg of the check waits longer than timeout.queue for its runner, which a
+  job never does on its own.
+
+inputs:
+  config:
+    description: The resolved configuration as JSON.
+    required: true
+  matrix:
+    description: The legs of the check as JSON.
+    required: true
+  token:
+    description: A token that may read and cancel the runs of the repository (actions write).
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Watch the wait for runners
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        KW_ACTION_PATH: ${{ github.action_path }}
+        KW_REPOSITORY: ${{ github.repository }}
+        KW_RUN_ID: ${{ github.run_id }}
+        KW_RUN_ATTEMPT: ${{ github.run_attempt }}
+        KW_MATRIX: ${{ inputs.matrix }}
+        KW_QUEUE_MINUTES: ${{ fromJSON(inputs.config).timeout.queue }}
+        KW_BUDGET_MINUTES: ${{ fromJSON(inputs.config).run.watch-budget }}
+      run: '"$KW_ACTION_PATH/watch.sh"'

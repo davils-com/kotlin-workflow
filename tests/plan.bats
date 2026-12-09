@@ -728,3 +728,43 @@ publish: { retries: 11 }'
   [ "$status" -eq 0 ]
   [ "$(config '.release.upload.mode')" = "gradle" ]
 }
+
+@test "develop, main and a tag check on Linux, Windows and macOS by default, everything else on Linux" {
+  local event
+  for event in "push_to develop" "push_to main" "tag 1.0.0"; do
+    : >"$GITHUB_OUTPUT"
+    $event
+    plan
+    [ "$status" -eq 0 ]
+    [ "$(output_value matrix | jq --compact-output '[.[] | .["runs-on"]]')" = '["ubuntu-latest","windows-latest","macos-latest"]' ]
+    [ "$(output_value matrix | jq --compact-output '[.[] | .timeout]')" = '[45,45,60]' ]
+    [ "$(output_value matrix | jq --raw-output '.[0].primary')" = "true" ]
+  done
+  for event in pull_request "push_to feature/x"; do
+    : >"$GITHUB_OUTPUT"
+    $event
+    plan
+    [ "$status" -eq 0 ]
+    [ "$(output_value matrix | jq --compact-output '[.[] | .["runs-on"]]')" = '["ubuntu-latest"]' ]
+  done
+}
+
+@test "a tag asks the verdict for the runners that main checks on" {
+  push_to main
+  plan
+  [ "$status" -eq 0 ]
+  main="$(output_value requirement)"
+  : >"$GITHUB_OUTPUT"
+  tag 1.0.0
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(output_value requirement)" = "$main" ]
+}
+
+@test "the watch of the queue outlasts the wait for an earlier check" {
+  push_to develop
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(config '.run["watch-budget"]')" = "75" ]
+  [ "$(config '.run["watch-timeout"]')" = "80" ]
+}

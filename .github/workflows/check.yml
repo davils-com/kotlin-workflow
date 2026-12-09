@@ -65,7 +65,8 @@ jobs:
     needs: plan
     if: ${{ !cancelled() && needs.plan.result != 'failure' }}
     runs-on: ${{ matrix.runs-on }}
-    timeout-minutes: ${{ fromJSON(inputs.plan || needs.plan.outputs.config).timeout.check }}
+    # The timeout of the runner from timeout.check-os, or timeout.check.
+    timeout-minutes: ${{ matrix.timeout || fromJSON(inputs.plan || needs.plan.outputs.config).timeout.check }}
     permissions:
       contents: read
       security-events: write
