@@ -125,6 +125,44 @@ preflight() {
   [ "$status" -eq 1 ]
   [[ "$output" == *"stopped half way"* ]]
   [[ "$output" == *"com/example/library/1.0.0"* ]]
+  [[ "$output" == *"release a new version"* ]]
+  [[ "$output" != *"Delete"* ]]
+}
+
+@test "the preflight stops on an upload that broke off before the POM" {
+  serve_repository
+  mkdir -p "$workspace/repository/com/example/library/1.0.0"
+  echo "klib" >"$workspace/repository/com/example/library/1.0.0/library-1.0.0.klib"
+  preflight 1.0.0
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"partial   library 1.0.0"* ]]
+  [[ "$output" == *"com/example/library/1.0.0"* ]]
+}
+
+@test "a staged upload resumes a partial publication" {
+  serve_repository
+  mkdir -p "$workspace/repository/com/example/library/1.0.0"
+  echo "klib" >"$workspace/repository/com/example/library/1.0.0/library-1.0.0.klib"
+  KW_UPLOAD_MODE=staged preflight 1.0.0
+  [ "$status" -eq 0 ]
+  [ "$(output_value tasks | jq 'length')" = "2" ]
+  [ "$(output_value resumed)" = '["library"]' ]
+}
+
+@test "a staged upload still skips a complete publication" {
+  serve_repository
+  publish_artifact com/example/library library 1.0.0 jar
+  KW_UPLOAD_MODE=staged preflight 1.0.0
+  [ "$status" -eq 0 ]
+  [ "$(output_value tasks | jq 'length')" = "1" ]
+  [ "$(output_value resumed)" = '[]' ]
+}
+
+@test "the preflight refuses an unknown upload mode" {
+  serve_repository
+  KW_UPLOAD_MODE=fast preflight 1.0.0
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"expected staged or gradle"* ]]
 }
 
 @test "the preflight cannot decide when the repository does not answer" {
