@@ -63,7 +63,7 @@ fault() {
 
 upload() {
   KW_STAGING_DIRECTORY="$staging" KW_PUBLICATIONS="$publications" KW_REPOSITORY_URL="$repository_url" \
-    KW_VERSION="$1" KW_RETRIES=3 KW_BACKOFF_SECONDS=0 KW_REQUEST_TIMEOUT=10 \
+    KW_VERSION="$1" KW_RETRIES=3 KW_BACKOFF_SECONDS=0 KW_REQUEST_TIMEOUT=10 KW_THREADS="${threads:-8}" \
     KW_MAVEN_USERNAME="${username:-deployer}" KW_MAVEN_PASSWORD="${password:-s3cret}" \
     run "$repository_root/actions/publish/upload-staged.sh"
 }
@@ -250,3 +250,100 @@ sign_at() {
   [ "$status" -eq 1 ]
   [[ "$output" == *"$klib.asc already exists with other content"* ]]
 }
+
+# The line of the first and of the last PUT whose path matches a pattern.
+first_put() { grep -n "^PUT $1" "$served/.requests" | head -n 1 | cut -d : -f 1; }
+last_put() { grep -n "^PUT $1" "$served/.requests" | tail -n 1 | cut -d : -f 1; }
+
+@test "the artifacts go up before the module files and the module files before the POMs" {
+  stage_release 2.1.0
+  upload 2.1.0
+  [ "$status" -eq 0 ]
+  [ "$(last_put '.*\.\(jar\|klib\)')" -lt "$(first_put '.*\.module')" ]
+  [ "$(last_put '.*\.module')" -lt "$(first_put '.*\.pom')" ]
+  [ "$(last_put '.*/2.1.0/.*')" -lt "$(first_put '.*maven-metadata.xml')" ]
+}
+
+@test "one file at a time uploads the same release" {
+  stage_release 2.1.0
+  threads=1 upload 2.1.0
+  [ "$status" -eq 0 ]
+  cmp "$staging/$klib" "$served/$klib"
+  grep -q '<version>2.1.0</version>' "$served/com/example/library/maven-metadata.xml"
+}
+
+@test "a refused file stops the files that have not started yet" {
+  stage_release 2.1.0
+  fault "$klib" "fail 9"
+  upload 2.1.0
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"could not be uploaded in 4 attempts"* ]]
+  [ "$(grep -c '^PUT .*\.pom$' "$served/.requests")" = "0" ]
+  [ "$(grep -c '^PUT .*maven-metadata' "$served/.requests")" = "0" ]
+}
+
+# stage_snapshot <path> <artifact> <build>: a snapshot as Gradle publishes it, with the metadata
+# of the version and of the artifact.
+stage_snapshot() {
+  local directory="$staging/$1/1.0.0-SNAPSHOT" name="$2-1.0.0-20261209.120000-$3"
+  mkdir -p "$directory"
+  echo "$2 build $3" >"$directory/$name.jar"
+  echo '{"formatVersion":"1.1"}' >"$directory/$name.module"
+  echo "<project/>" >"$directory/$name.pom"
+  echo "<metadata><version>1.0.0-SNAPSHOT</version><buildNumber>$3</buildNumber></metadata>" >"$directory/maven-metadata.xml"
+  echo "<metadata><artifactId>$2</artifactId></metadata>" >"$staging/$1/maven-metadata.xml"
+  local file
+  for file in "$directory"/* "$staging/$1/maven-metadata.xml"; do checksums "$file"; done
+}
+
+upload_snapshot() {
+  KW_MODE=snapshot KW_STAGING_DIRECTORY="$staging" KW_REPOSITORY_URL="$repository_url" \
+    KW_RETRIES=3 KW_BACKOFF_SECONDS=0 KW_REQUEST_TIMEOUT=10 \
+    KW_MAVEN_USERNAME=deployer KW_MAVEN_PASSWORD=s3cret \
+    run "$repository_root/actions/publish/upload-staged.sh"
+}
+
+serve_snapshot_repository() {
+  stop_repository
+  rm -f "$workspace/port"
+  KW_STUB_SNAPSHOTS=true serve_release_repository
+}
+
+@test "a snapshot goes up without lookups, the metadata of the versions before that of the artifacts" {
+  serve_snapshot_repository
+  stage_snapshot com/example/library-macosarm64 library-macosarm64 4
+  stage_snapshot com/example/library library 4
+  upload_snapshot
+  [ "$status" -eq 0 ]
+  diff -r --exclude=.requests --exclude=.faults "$staging" "$served"
+  [ "$(grep -c '^GET' "$served/.requests")" = "0" ]
+  [ "$(last_put '.*/1.0.0-SNAPSHOT/[^/]*\.pom')" -lt "$(first_put '.*/1.0.0-SNAPSHOT/maven-metadata.xml')" ]
+  [ "$(last_put '.*/1.0.0-SNAPSHOT/maven-metadata.xml')" -lt "$(first_put '/com/example/[^/]*/maven-metadata.xml')" ]
+  [ "$(grep '^PUT /com/example/[^/]*/maven-metadata.xml$' "$served/.requests" | tail -n 1)" = "PUT /com/example/library/maven-metadata.xml" ]
+}
+
+@test "a snapshot replaces the metadata the repository holds" {
+  serve_snapshot_repository
+  stage_snapshot com/example/library library 5
+  mkdir -p "$served/com/example/library/1.0.0-SNAPSHOT"
+  echo "<metadata><buildNumber>4</buildNumber></metadata>" >"$served/com/example/library/1.0.0-SNAPSHOT/maven-metadata.xml"
+  upload_snapshot
+  [ "$status" -eq 0 ]
+  grep -q '<buildNumber>5</buildNumber>' "$served/com/example/library/1.0.0-SNAPSHOT/maven-metadata.xml"
+}
+
+@test "a snapshot upload that the repository cannot take for a while is tried again" {
+  serve_snapshot_repository
+  stage_snapshot com/example/library library 1
+  fault com/example/library/1.0.0-SNAPSHOT/library-1.0.0-20261209.120000-1.jar "fail 2"
+  upload_snapshot
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '^PUT /com/example/library/1.0.0-SNAPSHOT/library-1.0.0-20261209.120000-1.jar$' "$served/.requests")" = "3" ]
+}
+
+@test "a snapshot without staged files stops" {
+  upload_snapshot
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"left nothing"* ]]
+}
+

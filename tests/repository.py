@@ -2,7 +2,7 @@
 
 Serves the directory <root>: GET reads a file, a directory answers 200 while it exists. PUT stores a
 file and, as a release repository, refuses with 409 to overwrite one, except maven-metadata.xml and
-its checksums. Anyone may read; with a token every upload has to carry it as Basic authentication,
+its checksums; with KW_STUB_SNAPSHOTS=true it takes every file again, as a snapshot repository. Anyone may read; with a token every upload has to carry it as Basic authentication,
 else 401.
 
 Faults are planted as files: <root>/.faults/<path with / as _> holds one of
@@ -25,6 +25,7 @@ import sys
 root = os.path.abspath(sys.argv[1])
 port_file = sys.argv[2]
 token = sys.argv[3] if len(sys.argv) > 3 else ""
+snapshots = os.environ.get("KW_STUB_SNAPSHOTS", "") == "true"
 
 
 def overwritable(path):
@@ -96,7 +97,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             os.unlink(fault_file)
             fault = ""
-        if os.path.exists(path) and not overwritable(path):
+        if os.path.exists(path) and not snapshots and not overwritable(path):
             self.answer(409)
             return
         os.makedirs(os.path.dirname(path), exist_ok=True)

@@ -305,6 +305,10 @@ release:
     retries: 4
     # The wait before the first retry, doubled for every further one.
     backoff-seconds: 5
+    # How many files go up at a time. A file waits for its signature and checksums, and the POMs
+    # wait for every other file. The upload of a snapshot uses retries, backoff-seconds and threads
+    # too.
+    threads: 8
   publications:
     # auto asks Gradle for the publications; explicit uses `list`.
     discovery: auto

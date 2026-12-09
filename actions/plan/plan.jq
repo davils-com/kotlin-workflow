@@ -195,6 +195,8 @@ def option_problems:
    else "release.upload.retries: expected a whole number from 0 to 20, got \(.release.upload.retries)" end),
   (if whole(.release.upload["backoff-seconds"]; 0; 300) then empty
    else "release.upload.backoff-seconds: expected a whole number from 0 to 300, got \(.release.upload["backoff-seconds"])" end),
+  (if whole(.release.upload.threads; 1; 32) then empty
+   else "release.upload.threads: expected a whole number from 1 to 32, got \(.release.upload.threads)" end),
   (if whole(.publish.retries; 0; 10) then empty
    else "publish.retries: expected a whole number from 0 to 10, got \(.publish.retries)" end);
 

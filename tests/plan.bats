@@ -832,3 +832,11 @@ publish: { retries: 11 }'
   [ "$(output_value matrix | jq --raw-output '.[1]["cache-mode"]')" = "read-write" ]
 }
 
+@test "the number of files that go up at a time is checked" {
+  push_to develop
+  export KW_CONFIG='release: { upload: { threads: 0 } }'
+  plan
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"release.upload.threads: expected a whole number from 1 to 32, got 0"* ]]
+}
+

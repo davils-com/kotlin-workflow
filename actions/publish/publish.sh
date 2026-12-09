@@ -131,4 +131,5 @@ KW_STAGING_DIRECTORY="$staging" \
   KW_VERSION="${KW_VERSION:?KW_VERSION is not set}" \
   KW_RETRIES="$(setting '.release.upload.retries')" \
   KW_BACKOFF_SECONDS="$(setting '.release.upload["backoff-seconds"]')" \
+  KW_THREADS="$(setting '.release.upload.threads')" \
   "$here/upload-staged.sh"

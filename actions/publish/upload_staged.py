@@ -1,8 +1,9 @@
-"""Uploads a staged release to a Maven repository, file by file, and resumes one that broke off.
+"""Uploads a staged release or snapshot to a Maven repository, file by file, several at a time.
 
 A release repository refuses to overwrite a file. An upload that broke off, such as on a
 connection that was reset in the middle of a klib, leaves what it wrote behind, and a direct upload
-through Gradle cannot be run again. Here every file is looked up first:
+through Gradle cannot be run again. Here every file of a release is looked up first, which resumes
+a release that broke off:
 
   missing                      -> uploaded, tried again on a network error, a 5xx or a 429, and
                                   read back to be sure the repository serves what was sent
@@ -11,17 +12,27 @@ through Gradle cannot be run again. Here every file is looked up first:
                                   signing key, because a signature differs on every run
   present and different        -> the release stops: the version cannot be released any more
 
-The files of every publication go up first, the POM of a publication after its other files. The
-maven-metadata.xml of the publications comes last, the publications whose artifact names the start
-of another one, such as the root of a multiplatform library, after the others: only a listed version
-counts as released, so a consumer and the preflight see the version only once every file exists.
-The metadata in the repository is merged with the new version, never replaced.
+The files go up in three rounds, several at a time: first the artifacts with their signatures and
+checksums, then the Gradle module files, then the POMs, so that a POM never names a file the
+repository lacks. A file and its signature and checksums go up one after the other. The
+maven-metadata.xml of the publications comes last, one at a time, the publications whose artifact
+names the start of another one, such as the root of a multiplatform library, after the others: only
+a listed version counts as released, so a consumer and the preflight see the version only once every
+file exists. The metadata in the repository is merged with the new version, never replaced.
+
+A snapshot (KW_MODE=snapshot) takes every file of the staging directory, which Gradle published
+with the metadata of the repository seeded into it, so that its metadata already counts the build
+on. A snapshot repository takes a file again, so a file is uploaded without being looked up and
+read back, and the metadata goes up as Gradle wrote it: of the versions first, of the artifacts
+after them, the roots last.
 
 Environment:
+  KW_MODE                release (default) or snapshot
   KW_STAGING_DIRECTORY   the Maven repository Gradle published into
-  KW_PUBLICATIONS        JSON [{path, artifact, task}], in the order to upload
-  KW_REPOSITORY_URL      the release repository
-  KW_VERSION             the released version
+  KW_PUBLICATIONS        JSON [{path, artifact, task}], in the order to upload; a release only
+  KW_REPOSITORY_URL      the repository
+  KW_VERSION             the released version; a release only
+  KW_THREADS             how many files go up at a time (default 8)
   KW_RETRIES             how often one request is tried again (default 4)
   KW_BACKOFF_SECONDS     the wait before the first retry, doubled for each further one (default 5)
   KW_REQUEST_TIMEOUT     seconds one request may take (default 600)
@@ -41,10 +52,12 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ElementTree
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 
 CHECKSUMS = (("md5", hashlib.md5), ("sha1", hashlib.sha1), ("sha256", hashlib.sha256), ("sha512", hashlib.sha512))
 SIDECARS = (".asc",) + tuple("." + name for name, _ in CHECKSUMS)
@@ -139,18 +152,64 @@ class Repository:
 
 
 class Upload:
-    def __init__(self, repository, staging, version, signing_key, signing_password):
+    def __init__(self, repository, staging, version, signing_key, signing_password, snapshot=False, threads=8):
         self.repository = repository
         self.staging = staging
         self.version = version
         self.signing_key = signing_key
         self.signing_password = signing_password
+        self.snapshot = snapshot
+        self.threads = threads
         self.keyring = None
         self.outcomes = []
+        self.lock = threading.Lock()
+        self.failed = threading.Event()
 
     def note(self, path, outcome):
-        print("%-10s %s" % (outcome, path))
-        self.outcomes.append((path, outcome))
+        with self.lock:
+            print("%-10s %s" % (outcome, path), flush=True)
+            self.outcomes.append((path, outcome))
+
+    # Rounds
+
+    def rounds(self, groups):
+        """Takes each round of groups up after the one before it, the groups of a round at a time.
+
+        A group is a list of (local, path), taken up one after the other. After the first error no
+        further file is started, the files already on their way are finished, and the error ends
+        the upload.
+        """
+        for round_groups in groups:
+            if not round_groups:
+                continue
+            with ThreadPoolExecutor(max_workers=max(1, self.threads)) as pool:
+                futures = [pool.submit(self.group, group) for group in round_groups]
+                wait(futures, return_when=FIRST_EXCEPTION)
+                if any(future.done() and future.exception() is not None for future in futures):
+                    self.failed.set()
+                wait(futures)
+            for future in futures:
+                if future.exception() is not None:
+                    raise future.exception()
+
+    def group(self, group):
+        for local, path in group:
+            if self.failed.is_set():
+                return
+            try:
+                if self.snapshot:
+                    self.put(local, path)
+                else:
+                    self.ensure(local, path)
+            except BaseException:
+                self.failed.set()
+                raise
+
+    def put(self, local, path):
+        """Uploads a file of a snapshot, which the repository takes again."""
+        with open(local, "rb") as handle:
+            data = handle.read()
+        self.upload(local, path, data, overwrite=True, verify=False)
 
     def conflict(self, path, why):
         raise Stop(
@@ -189,10 +248,22 @@ class Upload:
             return
         self.conflict(path, "already exists with other content than this build made")
 
-    def upload(self, local, path, data, overwrite=False):
+    def upload(self, local, path, data, overwrite=False, verify=True):
         attempt = 0
         while True:
             status, reason = self.repository.put_once(path, data)
+            if not verify:
+                if status is not None and 200 <= status <= 299:
+                    self.note(path, "uploaded")
+                    return
+                if not is_retryable(status):
+                    raise Stop("The repository refused %s/%s: %s." % (self.repository.url, path, reason))
+                if attempt >= self.repository.retries:
+                    raise Stop("%s/%s could not be uploaded in %d attempts: %s." % (self.repository.url, path, attempt + 1, reason))
+                print("::warning::Uploading %s failed (%s), trying again." % (path, reason), flush=True)
+                self.repository._wait(attempt)
+                attempt += 1
+                continue
             # A broken off or refused upload may still have been stored: look again.
             served_status, served = self.repository.get(path)
             if served_status == 200 and sha256(served) == sha256(data):
@@ -215,17 +286,9 @@ class Upload:
     def signs(self, signature, artifact):
         if not self.signing_key or not os.path.exists(artifact) or shutil.which("gpg") is None:
             return False
-        if self.keyring is None:
-            self.keyring = tempfile.mkdtemp(prefix="kotlin-workflow-gpg-")
-            os.chmod(self.keyring, 0o700)
-            command = ["gpg", "--homedir", self.keyring, "--batch", "--quiet", "--pinentry-mode", "loopback"]
-            if self.signing_password:
-                secret = os.path.join(self.keyring, "passphrase")
-                with open(secret, "w", encoding="utf-8") as handle:
-                    handle.write(self.signing_password)
-                command += ["--passphrase-file", secret]
-            subprocess.run(command + ["--import"], input=self.signing_key.encode("utf-8"),
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        with self.lock:
+            if self.keyring is None:
+                self.keyring = self.import_key()
         with tempfile.NamedTemporaryFile(suffix=".asc", delete=False) as handle:
             handle.write(signature)
             served = handle.name
@@ -235,6 +298,19 @@ class Upload:
             return result.returncode == 0
         finally:
             os.unlink(served)
+
+    def import_key(self):
+        keyring = tempfile.mkdtemp(prefix="kotlin-workflow-gpg-")
+        os.chmod(keyring, 0o700)
+        command = ["gpg", "--homedir", keyring, "--batch", "--quiet", "--pinentry-mode", "loopback"]
+        if self.signing_password:
+            secret = os.path.join(keyring, "passphrase")
+            with open(secret, "w", encoding="utf-8") as handle:
+                handle.write(self.signing_password)
+            command += ["--passphrase-file", secret]
+        subprocess.run(command + ["--import"], input=self.signing_key.encode("utf-8"),
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        return keyring
 
     def close(self):
         if self.keyring is not None:
@@ -322,6 +398,51 @@ def file_order(name):
     return (0, name)
 
 
+def file_rounds(entries):
+    """The rounds of (local, path) entries: artifacts, module files, POMs, each in groups of a file
+    and its signature and checksums, in the order of their names."""
+    rounds = [{}, {}, {}]
+    for local, path in entries:
+        name = path.rsplit("/", 1)[-1]
+        key = path[: len(path) - len(name)] + base_of(name)
+        rounds[file_order(name)[0]].setdefault(key, []).append((local, path))
+    return [[sorted(group, key=lambda entry: entry[1]) for _, group in sorted(round_groups.items())] for round_groups in rounds]
+
+
+def is_metadata(name):
+    return base_of(name) == METADATA
+
+
+def snapshot_rounds(staging):
+    """Every file of a staged snapshot: the files in their rounds, then the metadata of the
+    versions, of the artifacts, and of the artifacts that name the start of another one."""
+    files, versions, artifacts = [], {}, {}
+    for directory, _, names in os.walk(staging):
+        relative = os.path.relpath(directory, staging).replace(os.sep, "/")
+        for name in names:
+            entry = (os.path.join(directory, name), relative + "/" + name)
+            if not is_metadata(name):
+                files.append(entry)
+            elif relative.endswith("-SNAPSHOT"):
+                versions.setdefault(relative, []).append(entry)
+            else:
+                artifacts.setdefault(relative, []).append(entry)
+
+    def is_root(relative):
+        parent, _, artifact = relative.rpartition("/")
+        return any(other != relative and other.rpartition("/")[0] == parent
+                   and other.rpartition("/")[2].startswith(artifact + "-") for other in artifacts)
+
+    def groups(found, keys):
+        return [sorted(found[key], key=lambda entry: entry[1]) for key in sorted(keys)]
+
+    return file_rounds(files) + [
+        groups(versions, versions),
+        groups(artifacts, [key for key in artifacts if not is_root(key)]),
+        groups(artifacts, [key for key in artifacts if is_root(key)]),
+    ]
+
+
 def metadata_order(publications):
     artifacts = [publication["artifact"] for publication in publications]
 
@@ -340,7 +461,7 @@ def summary(outcomes, version):
     for _, outcome in outcomes:
         counts[outcome] = counts.get(outcome, 0) + 1
     with open(target, "a", encoding="utf-8") as handle:
-        handle.write("### Upload of %s\n\n" % version)
+        handle.write("### Upload of %s\n\n" % (version or "the snapshot"))
         handle.write("| Files | |\n|---|---|\n")
         for outcome in ("uploaded", "unchanged", "kept", "listed"):
             if outcome in counts:
@@ -350,9 +471,13 @@ def summary(outcomes, version):
 
 
 def main():
+    mode = environment("KW_MODE", "release")
+    if mode not in ("release", "snapshot"):
+        raise Stop("KW_MODE is '%s', expected release or snapshot." % mode)
+    snapshot = mode == "snapshot"
     staging = environment("KW_STAGING_DIRECTORY")
-    publications = json.loads(environment("KW_PUBLICATIONS"))
-    version = environment("KW_VERSION")
+    publications = [] if snapshot else json.loads(environment("KW_PUBLICATIONS"))
+    version = "" if snapshot else environment("KW_VERSION")
     repository = Repository(
         environment("KW_REPOSITORY_URL"),
         environment("KW_MAVEN_USERNAME"),
@@ -361,15 +486,23 @@ def main():
         float(environment("KW_BACKOFF_SECONDS", "5")),
         float(environment("KW_REQUEST_TIMEOUT", "600")),
     )
-    upload = Upload(repository, staging, version, os.environ.get("KW_SIGNING_KEY", ""), os.environ.get("KW_SIGNING_PASSWORD", ""))
+    upload = Upload(repository, staging, version, os.environ.get("KW_SIGNING_KEY", ""), os.environ.get("KW_SIGNING_PASSWORD", ""),
+                    snapshot=snapshot, threads=int(environment("KW_THREADS", "8")))
     try:
+        if snapshot:
+            if not os.path.isdir(staging) or not any(files for _, _, files in os.walk(staging)):
+                raise Stop("The staged build left nothing in %s." % staging)
+            upload.rounds(snapshot_rounds(staging))
+            return
+        entries = []
         for publication in publications:
             path = publication["path"]
             directory = os.path.join(staging, *path.split("/"), version)
             if not os.path.isdir(directory):
                 raise Stop("The staged build left nothing for %s %s." % (publication["artifact"], version))
-            for name in sorted(os.listdir(directory), key=file_order):
-                upload.ensure(os.path.join(directory, name), "%s/%s/%s" % (path, version, name))
+            for name in sorted(os.listdir(directory)):
+                entries.append((os.path.join(directory, name), "%s/%s/%s" % (path, version, name)))
+        upload.rounds(file_rounds(entries))
         for publication in metadata_order(publications):
             upload.publish_metadata(publication["path"])
     finally:
