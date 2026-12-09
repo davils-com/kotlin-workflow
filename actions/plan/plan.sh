@@ -13,8 +13,8 @@
 #                                             without them there is no fingerprint and no reuse
 #   KW_IDENTITY_REQUIRED                      true refuses a release without them
 #
-# Outputs (GITHUB_OUTPUT): config, stages, matrix, event, version, fingerprint, requirement, reuse,
-#                          tag-check
+# Outputs (GITHUB_OUTPUT): config, stages, matrix, required-matrix, optional-matrix, event,
+#                          version, fingerprint, requirement, reuse, tag-check
 
 set -euo pipefail
 
@@ -84,6 +84,8 @@ output="${GITHUB_OUTPUT:-/dev/stdout}"
   echo "config=$(jq --compact-output '.config' <<<"$plan")"
   echo "stages=$(jq --compact-output '.stages' <<<"$plan")"
   echo "matrix=$(jq --compact-output '.matrix' <<<"$plan")"
+  echo "required-matrix=$(jq --compact-output '.["required-matrix"]' <<<"$plan")"
+  echo "optional-matrix=$(jq --compact-output '.["optional-matrix"]' <<<"$plan")"
   echo "event=$(jq --raw-output '.event' <<<"$plan")"
   echo "version=$(jq --raw-output '.version' <<<"$plan")"
   echo "fingerprint=$fingerprint"
@@ -100,7 +102,7 @@ summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
   echo "|---|---|"
   echo "| Event | \`$(jq --raw-output '.event' <<<"$plan")\` |"
   echo "| Stages | $(jq --raw-output '[.stages | to_entries[] | select(.value) | .key] | if length == 0 then "none" else join(", ") end' <<<"$plan") |"
-  echo "| Runners | $(jq --raw-output '[.matrix[].name] | join(", ")' <<<"$plan") |"
+  echo "| Runners | $(jq --raw-output '[.matrix[] | if .optional then "\(.name) (optional)" else .name end] | join(", ")' <<<"$plan") |"
   if [ "$(jq '.natives | length' <<<"$plan")" != "0" ]; then
     echo "| Natives | $(jq --raw-output '.natives | join(", ")' <<<"$plan") |"
   fi

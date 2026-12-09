@@ -135,6 +135,37 @@ gate() {
   [ "$(yq '.jobs.verdict.steps[0].with.upload' "$workflow")" = "\${{ startsWith(fromJSON(needs.plan.outputs.config).run.event, 'push-') }}" ]
 }
 
+@test "the optional check runs beside the check, only when the plan names optional legs" {
+  local with without
+  with="$(context skipped skipped '' skipped skipped false | jq --compact-output '.outputs.plan["optional-matrix"] = "[{\"name\":\"macos-latest\"}]"')"
+  without="$(context skipped skipped '' skipped skipped false | jq --compact-output '.outputs.plan["optional-matrix"] = "[]"')"
+  [ "$(runs optional-check "$with")" = "true" ]
+  [ "$(runs optional-check "$without")" = "false" ]
+  [ "$(runs optional-check "$(jq --compact-output '.outputs.reuse = {"check-reused": "true"}' <<<"$with")")" = "false" ]
+  [ "$(yq '.jobs."optional-check".with.optional' "$workflow")" = "true" ]
+  [ "$(yq '.jobs.check.with.matrix' "$workflow")" = '${{ needs.plan.outputs.required-matrix }}' ]
+  [ "$(yq '.jobs.watchdog.steps[0].with.matrix' "$workflow")" = '${{ needs.plan.outputs.required-matrix }}' ]
+  [ "$(yq '.jobs.check.continue-on-error' "$repository_root/.github/workflows/check.yml")" = '${{ inputs.optional }}' ]
+}
+
+@test "nothing that publishes waits for the optional check, and the verdict does" {
+  [ "$(yq '.jobs.snapshot.needs | contains(["optional-check"])' "$workflow")" = "false" ]
+  [ "$(yq '.jobs.release.needs | contains(["optional-check"])' "$workflow")" = "false" ]
+  [ "$(yq '.jobs.verdict.needs | contains(["optional-check"])' "$workflow")" = "true" ]
+  [ "$(runs verdict "$(context success skipped '' skipped skipped false | jq --compact-output '.results["optional-check"] = "failure"')")" = "true" ]
+}
+
+@test "a red optional check leaves the pipeline green with a warning" {
+  gate '{"plan": {"result": "success"}, "check": {"result": "success"}, "optional-check": {"result": "failure"}, "verdict": {"result": "success"}, "snapshot": {"result": "success"}}' \
+    '{"check": true, "snapshot": true}'
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"The optional check did not pass"* ]]
+  gate '{"plan": {"result": "success"}, "check": {"result": "success"}, "optional-check": {"result": "skipped"}}' \
+    '{"check": true}'
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"optional check"* ]]
+}
+
 # stage_context <snapshot planned> <dependencies result> <pushed>
 stage_context() {
   jq --null-input --compact-output --argjson snapshot "$1" --arg dependencies "$2" --arg pushed "$3" '
@@ -167,7 +198,7 @@ stage_context() {
     found=$((found + 1))
     [[ "$line" == *"startsWith(fromJSON("*").run.event, 'push-') && secrets.GRADLE_ENCRYPTION_KEY || ''"* ]]
   done < <(grep -h 'secrets.GRADLE_ENCRYPTION_KEY' "$repository_root"/.github/workflows/*.yml)
-  [ "$found" -eq 4 ]
+  [ "$found" -eq 5 ]
   [ "$(yq '.jobs.check.secrets | keys | join(",")' "$workflow")" = "GRADLE_ENCRYPTION_KEY" ]
   [ "$(yq '.on.workflow_call.secrets | keys | join(",")' "$repository_root/.github/workflows/check.yml")" = "GRADLE_ENCRYPTION_KEY" ]
 }

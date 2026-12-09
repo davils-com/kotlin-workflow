@@ -39,9 +39,11 @@ timeout:
   # not listed takes `check`.
   check-os:
     macos-latest: 60
-  # How long a leg of the check may wait for its runner, in minutes. A job that waits for a runner
-  # never times out on its own, and the account may run only a few macOS jobs at a time; past this
-  # the run is cancelled and names the runner it waited for. 0 waits without a limit.
+  # How long a required leg of the check may wait for its runner, in minutes. A job that waits for
+  # a runner never times out on its own, and the account may run only a few macOS jobs at a time;
+  # past this the run is cancelled and names the runner it waited for. 0 waits without a limit. An
+  # optional leg is not watched: GitHub gives up on a hosted runner it cannot find after about
+  # 15 minutes, and the leg then counts as not passed.
   queue: 30
   security: 30
   snapshot: 30
@@ -94,15 +96,19 @@ schedule:
   crons: {}
 
 # What runs for which event. `os` lists the runners of the check stage; the first one is the
-# primary leg, which alone uploads reports. `overrides` is merged over the whole configuration.
-# A push to develop or main and a tag check on Linux, Windows and macOS, the hosts of every
-# Kotlin/Native target; a pull request and everything else on Linux alone. A tag takes the verdict
-# of main, which checked on the same runners. A leg that waits for its runner longer than
-# timeout.queue cancels the run.
+# primary leg, which alone uploads reports. `optional-os` names runners of `os` that hold nothing
+# up: the snapshot does not wait for them, a leg of them that gets no runner or fails costs the
+# pipeline nothing, and the verdict names it only when it passed. Whenever the release stage runs,
+# every runner is required. `overrides` is merged over the whole configuration.
+# A push to develop or main checks on Linux and Windows and, when GitHub has a runner for it, on
+# macOS; a tag checks on all three, the hosts of every Kotlin/Native target, and takes the verdict
+# of main only when macOS passed there. A pull request and everything else check on Linux alone. A
+# required leg that waits for its runner longer than timeout.queue cancels the run.
 policy:
   pull-request:
     stages: [dependencies, check, security]
     os: [ubuntu-latest]
+    optional-os: []
     overrides:
       security:
         gradle: { enabled: false }
@@ -111,6 +117,7 @@ policy:
   push-develop:
     stages: [check, snapshot, security]
     os: [ubuntu-latest, windows-latest, macos-latest]
+    optional-os: [macos-latest]
     overrides:
       security:
         gradle: { enabled: false }
@@ -119,26 +126,32 @@ policy:
   push-main:
     stages: [check]
     os: [ubuntu-latest, windows-latest, macos-latest]
+    optional-os: [macos-latest]
     overrides: {}
   push-other:
     stages: [check]
     os: [ubuntu-latest]
+    optional-os: []
     overrides: {}
   tag:
     stages: [check, release]
     os: [ubuntu-latest, windows-latest, macos-latest]
+    optional-os: []
     overrides: {}
   schedule:
     stages: [security]
     os: [ubuntu-latest]
+    optional-os: []
     overrides: {}
   merge-group:
     stages: [check]
     os: [ubuntu-latest]
+    optional-os: []
     overrides: {}
   workflow-dispatch:
     stages: [check]
     os: [ubuntu-latest]
+    optional-os: []
     overrides: {}
 
 # Repairs a Dependabot pull request: Dependabot changes versions only, so a build that locks or

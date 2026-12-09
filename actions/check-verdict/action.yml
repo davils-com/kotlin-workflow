@@ -11,8 +11,11 @@ inputs:
     description: The fingerprint of the check.
     required: true
   matrix:
-    description: The runners of the check as JSON.
+    description: The runners of the check as JSON; an optional one is named only when it passed.
     required: true
+  token:
+    description: A token that may read the jobs of the run (actions read), for the optional legs.
+    default: ''
   workflow-repository:
     description: The repository of kotlin-workflow, job.workflow_repository.
     required: true
@@ -41,6 +44,8 @@ runs:
         KW_CONFIG: ${{ inputs.config }}
         KW_FINGERPRINT: ${{ inputs.fingerprint }}
         KW_MATRIX: ${{ inputs.matrix }}
+        GH_TOKEN: ${{ inputs.token }}
+        KW_RUN_ATTEMPT: ${{ github.run_attempt }}
         KW_WORKFLOW_REPOSITORY: ${{ inputs.workflow-repository }}
         KW_WORKFLOW_SHA: ${{ inputs.workflow-sha }}
         KW_DIRECTORY: ${{ runner.temp }}/kotlin-workflow-verdict

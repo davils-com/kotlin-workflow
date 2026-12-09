@@ -200,17 +200,27 @@ def option_problems:
   (if whole(.publish.retries; 0; 10) then empty
    else "publish.retries: expected a whole number from 0 to 10, got \(.publish.retries)" end);
 
+# The name of a leg: its label, or the name of an entry with labels.
+def leg_name: if type == "string" then . else (.name // (.["runs-on"] | tostring)) end;
+
+# optional-os never names the primary leg. A name that is no runner of os is left alone, so that
+# a project that checks on fewer runners keeps the default of optional-os.
+def optional_problems($event):
+  (.os | map(leg_name)) as $names
+  | .["optional-os"][]
+  | if . == $names[0] then "policy.\($event).optional-os: '\(.)' is the primary runner, which cannot be optional"
+    else empty end;
+
 # A leg takes the timeout of its runner label from timeout.check-os, or timeout.check. The primary
 # leg runs check.tasks and check.primary-tasks and writes the cache where gradle.cache-write-branches
 # lets it; a further leg runs check.secondary-tasks and writes the cache only where
-# gradle.cache-write-secondary lets it.
-def os_matrix($config; $cacheMode; $secondaryCacheMode):
+# gradle.cache-write-secondary lets it. A leg named in $optional holds nothing up.
+def os_matrix($config; $cacheMode; $secondaryCacheMode; $optional):
   $config.timeout as $timeout
   | to_entries
   | map(.key as $index | .value
-        | if type == "string" then {name: ., "runs-on": .}
-          else {name: (.name // (.["runs-on"] | tostring)), "runs-on": .["runs-on"]} end
-        | . + {primary: ($index == 0)}
+        | {name: leg_name, "runs-on": (if type == "string" then . else .["runs-on"] end)}
+        | . + {primary: ($index == 0), optional: (.name as $name | $optional | index($name) != null)}
         | .timeout = ((.["runs-on"] | if type == "string" then $timeout["check-os"][.] else null end) // $timeout.check)
         | .tasks = (if .primary then $config.check.tasks + $config.check["primary-tasks"]
                     else $config.check["secondary-tasks"] end)
@@ -256,7 +266,8 @@ def os_matrix($config; $cacheMode; $secondaryCacheMode):
                else [] end) as $reuseErrors
             | (($merged | argument_problems) + ($merged | environment_problems)) as $verificationErrors
             | [$merged | option_problems] as $optionErrors
-            | ($stageErrors + $reuseErrors + $verificationErrors + $optionErrors) as $allErrors
+            | [$policy | optional_problems($event)] as $optionalErrors
+            | ($stageErrors + $reuseErrors + $verificationErrors + $optionErrors + $optionalErrors) as $allErrors
             | if ($allErrors | length) > 0 then {errors: $allErrors}
               else
             (if $event == "tag" then released_version($merged) else "" end) as $version
@@ -284,15 +295,19 @@ def os_matrix($config; $cacheMode; $secondaryCacheMode):
                    "catalog-changed": ($changed == null
                      or ([.dependencies.catalog] + .dependencies.triggers | any(. as $path | $changed | index($path) != null)))
                  }) as $config
-            | ($policy.os | os_matrix($config; $cacheMode; $secondaryCacheMode)) as $matrix
+            # A release needs every runner: whatever publishes a tag checks on all of them.
+            | (if ($stages | index("release")) != null then [] else $policy["optional-os"] end) as $optional
+            | ($policy.os | os_matrix($config; $cacheMode; $secondaryCacheMode; $optional)) as $matrix
             | ($sha != "" and $repository != "" and $workflowRepository != "" and $workflowSha != "") as $identified
             | {
                 config: $config,
                 stages: (stage_names | map({key: ., value: (. as $name | $stages | index($name) != null)}) | from_entries),
                 matrix: $matrix,
+                "required-matrix": ($matrix | map(select(.optional | not))),
+                "optional-matrix": ($matrix | map(select(.optional))),
                 "fingerprint-input": (if $identified then fingerprint_input($config) else null end),
                 requirement: {
-                  legs: ($matrix | map({name, "runs-on", primary})),
+                  legs: ($matrix | map(select(.optional | not) | {name, "runs-on", primary})),
                   reproducible: $config.check.reproducible.enabled
                 },
                 reuse: ($identified and $config.check.reuse.enabled

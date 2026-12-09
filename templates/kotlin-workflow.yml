@@ -18,8 +18,9 @@ version: 1
 #   primary-tasks: [koverXmlReport]
 #   invocations: [[integrationTest]]
 
-# Which stages an event starts and on which runners. `overrides` changes any other key for
-# that event alone.
+# Which stages an event starts and on which runners. `optional-os` names runners that hold nothing
+# up, macOS on develop and main by default; a release needs every runner. `overrides` changes any
+# other key for that event alone.
 # policy:
 #   pull-request:
 #     os: [ubuntu-latest, windows-latest, macos-latest]

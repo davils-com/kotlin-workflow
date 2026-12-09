@@ -304,8 +304,9 @@ jobs:
             exit 1
           }
 
-  # Three runners from one line of configuration, macOS among them behind the watchdog of the
-  # queue, and a release that is only rehearsed. The release
+  # Three runners from one line of configuration, and a release that is only rehearsed: as for
+  # every release macOS is required here, behind the watchdog of the queue, while the pipeline on
+  # the fixture checks on it as an optional runner on a push. The release
   # builds natives on Linux, Windows and Windows on ARM with a stand-in for kreateJniStage and hands
   # them to the build it rehearses; the Windows runners set up Visual Studio first, and the ARM one
   # takes the JDK of Microsoft, as Temurin publishes no JDK 25 for it.

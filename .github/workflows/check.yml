@@ -5,6 +5,10 @@ name: Check
 # sends SARIF to code scanning and writes the summary. A further leg runs check.secondary-tasks,
 # by default the tests only its platform can run.
 #
+# pipeline.yml calls it twice: once for the legs the run waits for, and once with optional for the
+# legs that hold nothing up. A failed optional leg, or one GitHub found no runner for, does not
+# fail the run; the verdict leaves it out. Called on its own, it checks on every leg.
+#
 # The one secret it takes is GRADLE_ENCRYPTION_KEY, the key of the configuration cache, and only
 # on a push: no repository token or signing key can reach the code it builds, and the code of a
 # pull request meets no secret at all.
@@ -30,6 +34,12 @@ on:
         description: Inline YAML merged over the project's configuration file.
         type: string
         default: ''
+      optional:
+        description: >-
+          Checks the optional legs: a leg that fails does not fail the run, and neither the natives
+          nor the reproducible build run.
+        type: boolean
+        default: false
     secrets:
       GRADLE_ENCRYPTION_KEY:
         description: The key of the configuration cache in the Gradle cache. Only a push uses it.
@@ -72,6 +82,7 @@ jobs:
     needs: plan
     if: ${{ !cancelled() && needs.plan.result != 'failure' }}
     runs-on: ${{ matrix.runs-on }}
+    continue-on-error: ${{ inputs.optional }}
     # The timeout of the runner from timeout.check-os, or timeout.check.
     timeout-minutes: ${{ matrix.timeout || fromJSON(inputs.plan || needs.plan.outputs.config).timeout.check }}
     permissions:
@@ -164,7 +175,7 @@ jobs:
     name: Natives
     needs: plan
     if: >-
-      ${{ !cancelled() && needs.plan.result != 'failure'
+      ${{ !cancelled() && needs.plan.result != 'failure' && !inputs.optional
           && contains(fromJSON(inputs.plan || needs.plan.outputs.config).run.native-stages, 'check') }}
     uses: $/.github/workflows/native.yml
     permissions:
@@ -177,7 +188,9 @@ jobs:
   reproducible:
     name: Reproducible build
     needs: plan
-    if: ${{ !cancelled() && needs.plan.result != 'failure' && fromJSON(inputs.plan || needs.plan.outputs.config).check.reproducible.enabled }}
+    if: >-
+      ${{ !cancelled() && needs.plan.result != 'failure' && !inputs.optional
+          && fromJSON(inputs.plan || needs.plan.outputs.config).check.reproducible.enabled }}
     runs-on: ${{ fromJSON(inputs.plan || needs.plan.outputs.config).runs-on }}
     timeout-minutes: ${{ fromJSON(inputs.plan || needs.plan.outputs.config).timeout.check }}
     permissions:
