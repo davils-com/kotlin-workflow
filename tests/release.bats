@@ -406,6 +406,20 @@ staged_publish() {
   [ ! -e "$workspace/served/com/example/other" ]
 }
 
+@test "a staged release publishes every task in one invocation" {
+  staging_gradlew
+  serve_release_repository
+  export KW_MAVEN_USERNAME=deployer KW_MAVEN_PASSWORD=s3cret KW_SIGNING_KEY=key
+  KW_CONFIG="$(default_config | jq --compact-output --arg url "$repository_url" '.publish.repository["releases-url"] = $url')" \
+    KW_TASKS='[":publishMavenPublicationToDavilsRepository", ":publishOtherPublicationToDavilsRepository"]' \
+    KW_PUBLICATIONS='[{"path":"com/example/library","artifact":"library","task":":publishMavenPublicationToDavilsRepository"}]' \
+    KW_VERSION=1.0.0 KW_RETRIES=1 KW_BACKOFF_SECONDS=0 \
+    run "$repository_root/actions/publish/publish.sh"
+  [ "$status" -eq 0 ]
+  [ "$(wc -l <"$workspace/gradle-invocations" | tr -d ' ')" = "1" ]
+  [[ "$(cat "$workspace/gradle-invocations")" == ":publishMavenPublicationToKwStagingRepository :publishOtherPublicationToKwStagingRepository --stacktrace "* ]]
+}
+
 @test "a staged release refuses a task that uploads elsewhere" {
   staging_gradlew
   serve_release_repository

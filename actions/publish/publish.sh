@@ -6,10 +6,10 @@
 # A snapshot, and a release with release.upload.mode gradle, upload through Gradle, which is tried
 # again up to publish.retries times when it fails.
 #
-# A release with release.upload.mode staged publishes into a directory of the runner instead,
-# through the repository KwStaging of staging.init.gradle.kts, with the signing key but without
-# the repository token in scope. upload-staged.sh then takes every file up to the repository on its
-# own and resumes a release that broke off before.
+# A release with release.upload.mode staged publishes into a directory of the runner instead, in
+# one Gradle invocation, through the repository KwStaging of staging.init.gradle.kts, with the
+# signing key but without the repository token in scope. upload-staged.sh then takes every file up
+# to the repository on its own and resumes a release that broke off before.
 #
 # Environment:
 #   KW_CONFIG           the resolved configuration as JSON
@@ -30,6 +30,8 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../_lib/common.sh
 source "$here/../_lib/common.sh"
+# shellcheck source=staging.sh
+source "$here/staging.sh"
 
 setting() {
   jq --raw-output "$1" <<<"$KW_CONFIG"
@@ -113,14 +115,7 @@ staging="${KW_STAGING_DIRECTORY:-$PWD/build/kotlin-workflow/staging}"
 rm -rf "$staging"
 mkdir -p "$staging"
 
-suffix="To${repository_name}Repository"
-for task in "${tasks[@]}"; do
-  if [ "${task%"$suffix"}" = "$task" ]; then fail "$task does not upload to the repository $repository_name, so it cannot be staged."; fi
-  staged_task="${task%"$suffix"}ToKwStagingRepository"
-  echo "./gradlew $staged_task"
-  ./gradlew "$staged_task" ${arguments[@]+"${arguments[@]}"} --no-configuration-cache \
-    --init-script "$here/staging.init.gradle.kts" "-PkotlinWorkflow.stagingDirectory=$staging"
-done
+stage_tasks "$repository_name" "$staging" --no-configuration-cache "${tasks[@]}"
 
 # The signing key is of no use to the upload; only its public part checks an earlier signature.
 unset ORG_GRADLE_PROJECT_signingInMemoryKey ORG_GRADLE_PROJECT_signingInMemoryKeyId ORG_GRADLE_PROJECT_signingInMemoryKeyPassword

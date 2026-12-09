@@ -1,11 +1,17 @@
 name: Snapshot
 
-# Publishes the snapshot of a commit to the snapshots repository. The build runs first, without
-# any secret in scope; the repository token exists only in the upload step and, for a private
-# repository, in the consumer build after it. A snapshot is never signed.
+# Publishes the snapshot of a commit to the snapshots repository, in two jobs. The first builds the
+# snapshot into a directory, without any secret in scope and with the Gradle cache: it lists the
+# publications, reads the metadata the repository holds without a token, so that Gradle counts the
+# build on, and publishes into the directory. The second takes the files of that directory up to
+# the repository with the token, file by file and several at a time, and runs no Gradle; for a
+# private repository the consumer build after it reads with the token. A snapshot is never signed.
+#
+# `part` runs one of the two: pipeline.yml builds the snapshot beside the check and uploads it
+# after the check passed. With `all` the upload follows the build in the same call.
 #
 # With native.runners and `snapshot` in native.stages, the natives are built first, one job per
-# platform in native.yml, and the publishing job hands their stages to the build.
+# platform in native.yml, and the build hands their stages to Gradle.
 #
 # The caller runs the check stage first: this workflow publishes what it is given.
 #
@@ -26,13 +32,19 @@ on:
         description: Inline YAML merged over the project's configuration file.
         type: string
         default: ''
+      part:
+        description: >-
+          stage builds the snapshot into an artifact of the run, upload takes that artifact up to
+          the repository, all does both.
+        type: string
+        default: all
     secrets:
       MAVEN_USERNAME:
-        description: The name of the repository token.
-        required: true
+        description: The name of the repository token. Only the upload needs it.
+        required: false
       MAVEN_PASSWORD:
-        description: The secret of the repository token.
-        required: true
+        description: The secret of the repository token. Only the upload needs it.
+        required: false
 
 permissions: {}
 
@@ -70,7 +82,7 @@ jobs:
     name: Natives
     needs: plan
     if: >-
-      ${{ !cancelled() && needs.plan.result != 'failure'
+      ${{ !cancelled() && needs.plan.result != 'failure' && inputs.part != 'upload'
           && contains(fromJSON(inputs.plan || needs.plan.outputs.config).run.native-stages, 'snapshot') }}
     uses: $/.github/workflows/native.yml
     permissions:
@@ -80,21 +92,14 @@ jobs:
       plan: ${{ inputs.plan || needs.plan.outputs.config }}
       snapshot: true
 
-  publish:
-    name: Publish the snapshot
+  stage:
+    name: Build the snapshot
     needs: [plan, native]
     if: >-
-      ${{ !cancelled() && needs.plan.result != 'failure'
+      ${{ !cancelled() && needs.plan.result != 'failure' && inputs.part != 'upload'
           && (needs.native.result == 'success' || needs.native.result == 'skipped') }}
     runs-on: ${{ fromJSON(inputs.plan || needs.plan.outputs.config).publish.runs-on }}
     timeout-minutes: ${{ fromJSON(inputs.plan || needs.plan.outputs.config).timeout.snapshot }}
-    # The environment restricts who may publish: limit it to the development branch.
-    environment: ${{ fromJSON(inputs.plan || needs.plan.outputs.config).snapshot.environment }}
-    # Snapshots overwrite each other, so two uploads must never interleave. A running upload
-    # finishes; the next one starts after it.
-    concurrency:
-      group: kotlin-workflow-snapshot-${{ github.repository }}
-      cancel-in-progress: false
     permissions:
       contents: read
     env:
@@ -105,13 +110,12 @@ jobs:
         with:
           persist-credentials: false
 
-      # No cache in the job that holds the repository token: what a cache restores was written by
-      # another job, and it would run here with access to the token.
+      # This job holds no secret, so it reads the Gradle cache.
       - name: Set up
         uses: $/actions/setup
         with:
           config: ${{ env.KW_CONFIG }}
-          cache: disabled
+          cache: read-only
 
       - name: Mark the build as a snapshot
         if: ${{ fromJSON(env.KW_CONFIG).snapshot.kreate-snapshot }}
@@ -131,19 +135,79 @@ jobs:
         with:
           invocations: ${{ steps.native.outputs.build-invocations || format('[{0}]', toJSON(fromJSON(env.KW_CONFIG).publish.build-tasks)) }}
           args: ${{ steps.native.outputs.args || toJSON(fromJSON(env.KW_CONFIG).gradle.args) }}
-          configuration-cache: 'false'
+          configuration-cache: ${{ fromJSON(env.KW_CONFIG).gradle.configuration-cache }}
           working-directory: ${{ fromJSON(env.KW_CONFIG).working-directory }}
           github-token: ${{ github.token }}
 
-      - name: Upload
-        uses: $/actions/publish
+      - name: Stage
+        uses: $/actions/snapshot-stage
         with:
           config: ${{ env.KW_CONFIG }}
-          tasks: ${{ toJSON(fromJSON(env.KW_CONFIG).publish.tasks) }}
           args: ${{ steps.native.outputs.args }}
-          snapshot: 'true'
+          directory: ${{ runner.temp }}/kotlin-workflow-snapshot
+          configuration-cache: ${{ fromJSON(env.KW_CONFIG).gradle.configuration-cache }}
+
+      # One artifact per run: a later attempt that builds again replaces it.
+      - name: Keep the snapshot for the upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kotlin-workflow-snapshot
+          path: ${{ runner.temp }}/kotlin-workflow-snapshot
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    name: Publish the snapshot
+    needs: [plan, stage]
+    if: >-
+      ${{ !cancelled() && needs.plan.result != 'failure' && inputs.part != 'stage'
+          && (needs.stage.result == 'success' || (needs.stage.result == 'skipped' && inputs.part == 'upload')) }}
+    # The upload runs no build, so it takes the runner of the project, not the one that publishes.
+    runs-on: ${{ fromJSON(inputs.plan || needs.plan.outputs.config).runs-on }}
+    timeout-minutes: ${{ fromJSON(inputs.plan || needs.plan.outputs.config).timeout.snapshot }}
+    # The environment restricts who may publish: limit it to the development branch.
+    environment: ${{ fromJSON(inputs.plan || needs.plan.outputs.config).snapshot.environment }}
+    # Snapshots overwrite each other, so two uploads must never interleave. A running upload
+    # finishes; the next one starts after it.
+    concurrency:
+      group: kotlin-workflow-snapshot-${{ github.repository }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      KW_CONFIG: ${{ inputs.plan || needs.plan.outputs.config }}
+    steps:
+      - name: Fetch the snapshot
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kotlin-workflow-snapshot
+          path: ${{ runner.temp }}/kotlin-workflow-snapshot
+
+      # No Gradle and no cache in the job that holds the repository token: the files go up as the
+      # job without secrets built them.
+      - name: Upload
+        uses: $/actions/snapshot-upload
+        with:
+          config: ${{ env.KW_CONFIG }}
+          directory: ${{ runner.temp }}/kotlin-workflow-snapshot
           maven-username: ${{ secrets.MAVEN_USERNAME }}
           maven-password: ${{ secrets.MAVEN_PASSWORD }}
+
+      - name: Checkout
+        if: ${{ fromJSON(env.KW_CONFIG).snapshot.smoke.enabled }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # No cache here either: what a cache restores was written by another job, and it would run
+      # here with access to the token.
+      - name: Set up
+        if: ${{ fromJSON(env.KW_CONFIG).snapshot.smoke.enabled }}
+        uses: $/actions/setup
+        with:
+          config: ${{ env.KW_CONFIG }}
+          cache: disabled
 
       - name: Build a consumer project against the snapshot
         if: ${{ fromJSON(env.KW_CONFIG).snapshot.smoke.enabled }}

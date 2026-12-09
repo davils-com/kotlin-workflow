@@ -254,16 +254,14 @@ jobs:
     with:
       plan: ${{ needs.plan.outputs.config }}
 
-  # Publishing needs a green check: the check of this run, or the verdict of an earlier run of the
-  # same commit that reuse found. A check that did not run is no check.
-  snapshot:
-    name: Snapshot
-    needs: [plan, reuse, check]
+  # The snapshot is built beside the check, without any secret, and kept as an artifact of the run.
+  # Nothing of it leaves the run before the check passed.
+  snapshot-stage:
+    name: Snapshot build
+    needs: [plan, dependencies]
     if: >-
       ${{ !cancelled() && needs.plan.result == 'success'
-          && (needs.check.result == 'success'
-              || (needs.check.result == 'skipped' && needs.reuse.result == 'success'
-                  && needs.reuse.outputs.check-reused == 'true'))
+          && needs.dependencies.result != 'failure' && needs.dependencies.outputs.pushed != 'true'
           && fromJSON(needs.plan.outputs.stages).snapshot }}
     uses: $/.github/workflows/snapshot.yml
     permissions:
@@ -271,6 +269,27 @@ jobs:
       pull-requests: read
     with:
       plan: ${{ needs.plan.outputs.config }}
+      part: stage
+
+  # Publishing needs a green check: the check of this run, or the verdict of an earlier run of the
+  # same commit that reuse found. A check that did not run is no check.
+  snapshot:
+    name: Snapshot
+    needs: [plan, reuse, check, snapshot-stage]
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success'
+          && (needs.check.result == 'success'
+              || (needs.check.result == 'skipped' && needs.reuse.result == 'success'
+                  && needs.reuse.outputs.check-reused == 'true'))
+          && needs.snapshot-stage.result == 'success'
+          && fromJSON(needs.plan.outputs.stages).snapshot }}
+    uses: $/.github/workflows/snapshot.yml
+    permissions:
+      contents: read
+      pull-requests: read
+    with:
+      plan: ${{ needs.plan.outputs.config }}
+      part: upload
     secrets:
       MAVEN_USERNAME: ${{ secrets.MAVEN_USERNAME }}
       MAVEN_PASSWORD: ${{ secrets.MAVEN_PASSWORD }}
@@ -332,7 +351,7 @@ jobs:
   # and that did not run, because no green check stood behind it, fails.
   gate:
     name: Pipeline
-    needs: [plan, dependencies, reuse, check, verdict, tag-check, security, snapshot, release, docs, benchmark]
+    needs: [plan, dependencies, reuse, check, verdict, tag-check, security, snapshot-stage, snapshot, release, docs, benchmark]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

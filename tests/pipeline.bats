@@ -26,7 +26,7 @@ context() {
     --arg check "$1" --arg reuse "$2" --arg reused "$3" --arg verdict "$4" --arg tagCheck "$5" \
     --arg tagPlanned "$6" --arg stage "${7:-release}" '
     {results: {plan: "success", dependencies: "skipped", check: $check, reuse: $reuse,
-               verdict: $verdict, "tag-check": $tagCheck},
+               verdict: $verdict, "tag-check": $tagCheck, "snapshot-stage": ($ENV.KW_STAGE_RESULT // "success")},
      outputs: {plan: {stages: ({check: true, snapshot: ($stage == "snapshot"), release: ($stage == "release")} | tojson),
                       "tag-check": $tagPlanned, reuse: "true", fingerprint: "f",
                       config: ({run: {event: "tag"}} | tojson)},
@@ -134,3 +134,30 @@ gate() {
 @test "a tag keeps no verdict for later runs" {
   [ "$(yq '.jobs.verdict.steps[0].with.upload' "$workflow")" = "\${{ startsWith(fromJSON(needs.plan.outputs.config).run.event, 'push-') }}" ]
 }
+
+# stage_context <snapshot planned> <dependencies result> <pushed>
+stage_context() {
+  jq --null-input --compact-output --argjson snapshot "$1" --arg dependencies "$2" --arg pushed "$3" '
+    {results: {plan: "success", dependencies: $dependencies},
+     outputs: {plan: {stages: ({snapshot: $snapshot} | tojson)},
+               dependencies: (if $pushed == "" then {} else {pushed: $pushed} end)}}'
+}
+
+@test "the snapshot is built beside the check, before the check has a result" {
+  [ "$(runs snapshot-stage "$(stage_context true skipped '')")" = "true" ]
+  [ "$(yq '.jobs."snapshot-stage".needs | contains(["check"])' "$workflow")" = "false" ]
+  [ "$(yq '.jobs."snapshot-stage".secrets' "$workflow")" = "null" ]
+}
+
+@test "no snapshot is built when the plan holds none or the dependencies pushed a commit" {
+  [ "$(runs snapshot-stage "$(stage_context false skipped '')")" = "false" ]
+  [ "$(runs snapshot-stage "$(stage_context true success true)")" = "false" ]
+  [ "$(runs snapshot-stage "$(stage_context true failure '')")" = "false" ]
+}
+
+@test "a snapshot whose build failed is not uploaded" {
+  KW_STAGE_RESULT=failure
+  export KW_STAGE_RESULT
+  [ "$(runs snapshot "$(context success skipped '' skipped skipped false snapshot)")" = "false" ]
+}
+
