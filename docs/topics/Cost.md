@@ -9,12 +9,14 @@ spend Windows and macOS minutes only where a platform problem has to show before
 | Runners of the check | Ubuntu, Windows and macOS for a push to `develop` or `main` and a tag, Ubuntu for everything else | `policy.<event>.os` |
 | Reports, SARIF, coverage | on the first runner only | the order of `os` |
 | Checks per commit | one: a push to `main` and a tag take the verdict that `develop` left for the same commit and check, and a tag adds only its tag tasks on one Linux runner | `check.reuse` |
-| Detekt, API check, coverage | in the same Gradle invocation as the tests | `check.tasks`, `check.primary-tasks` |
+| Detekt, API check, coverage | in the same Gradle invocation as the tests, on the first runner only | `check.tasks`, `check.primary-tasks` |
+| Further runners of the check | only the tests the runner alone can run: JVM tests and the native tests of its platform, no foreign links | `check.secondary-tasks` |
 | Push and pull request of one branch | the template starts a run on push for `develop`, `main` and tags only | the `on:` block |
 | Documentation changes | skip every stage but docs | `paths.ignore` |
 | Superseded runs | a new push cancels the run of a pull request, never a publication | the `concurrency` block |
-| Gradle cache | written by pushes to `main` and `develop`, read everywhere else, off with secrets | `gradle.cache-write-branches` |
-| Configuration cache | on | `gradle.configuration-cache` |
+| Gradle cache | written by pushes to `main` and `develop`, on Windows and macOS by pushes to `main` only, read everywhere else, off with secrets | `gradle.cache-write-branches`, `gradle.cache-write-secondary` |
+| Configuration cache | on; kept from one push to the next with the secret `GRADLE_ENCRYPTION_KEY` | `gradle.configuration-cache` |
+| Snapshot | built beside the check with the Gradle cache; after the check only the upload, several files at a time, on `runs-on` | `release.upload.threads` |
 | Report artifacts | only when the job failed, kept 7 days | `check.reports.upload`, `retention.reports` |
 | Full security scan | weekly | the cron of the caller, `policy.schedule` |
 | Pull request security | dependency review only, no JDK | `policy.pull-request.overrides` |

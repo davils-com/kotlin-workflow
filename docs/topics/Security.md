@@ -2,16 +2,20 @@
 
 ## Where secrets exist
 
-- `check.yml`, `security.yml`, `docs.yml`, `benchmark.yml`, `dependencies.yml` and `native.yml`
-  declare no secret. The code they
-  build, its tests and its dependencies cannot read one.
+- `security.yml`, `docs.yml`, `benchmark.yml`, `dependencies.yml` and `native.yml` declare no
+  secret. The code they build, its tests and its dependencies cannot read one. `check.yml` and the
+  build of a snapshot take one, the optional `GRADLE_ENCRYPTION_KEY` that encrypts the
+  configuration cache in the Gradle cache, and only on a push to a branch; a pull request never
+  meets it, and no repository token or signing key reaches them.
 - The natives of a snapshot or a release are built by `native.yml`, without a secret and without
   any Gradle cache, because they are published as they are. The publishing job takes them only
   after checking that every platform came from the runner declared for it, and Kreate checks
   each against the manifest of its runner: group, artifact, version, the SHA-256 of every file
   and, for a release, the commit.
 - `snapshot.yml` and `release.yml` build first and upload afterwards. The repository token and
-  the signing key are inputs of the single upload step and exist nowhere else in the job.
+  the signing key are inputs of the single upload step and exist nowhere else in the job. A
+  snapshot is built in a job of its own, without any secret, while the check runs; the job with
+  the repository token only takes its files up after the check passed and starts no build.
 - A job that holds a secret restores no Gradle cache and keeps the configuration cache off:
   a cache was written by another job, and the configuration cache would store the credentials.
 - The build of `check.yml`, of `security.yml` and of a snapshot reads the token of its job as

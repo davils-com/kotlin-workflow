@@ -183,6 +183,22 @@ default; the error names the runner. A leg whose job does not exist yet, because
 waits for an earlier check of the commit, does not count. `timeout.queue: 0` switches the watch
 off. It needs `actions: write`, which the caller grants already; without it the watch only warns.
 
+GitHub gives up on a hosted runner of its own when it has none to hand out, such as macOS on arm64
+in a shortage: after about 15 minutes the job fails with "The job was not acquired by Runner of
+type hosted even after multiple attempts". The run then fails like any failed leg; run the failed
+jobs again once runners are free.
+
+## The configuration cache across runs
+
+setup-gradle keeps the configuration cache in the Gradle cache only when a key encrypts it, because
+the configuration cache can hold what the build read from the environment. Give the caller the
+secret `GRADLE_ENCRYPTION_KEY`, any random string such as one from `openssl rand -base64 16`, and
+pass it to `pipeline.yml`; the template does. A push then hands it to the check legs and the
+snapshot build, which skip the configuration of a build that did not change: on kore's macOS leg
+that is about 48 seconds a run. A pull request never gets the key, and a job that holds the
+repository token or the signing key keeps the configuration cache off. Without the key the
+configuration cache lives within a run, as before.
+
 ## check.yml
 
 One job per runner of the matrix, each with the timeout of its runner in `timeout.check-os`,
@@ -192,8 +208,13 @@ One job per runner of the matrix, each with the timeout of its runner in `timeou
    and its changelog read tags and history,
 2. removes the [trust rule for local builds](#the-trust-rule-for-local-builds), sets up the JDK,
    Gradle and the tools of `tools`, and refuses a runner that holds local Kreate publications,
-3. runs `check.tasks` in one Gradle invocation, with `check.primary-tasks` added on the primary
-   leg, then each list of `check.invocations` as an invocation of its own. On Windows Gradle is
+3. runs the tasks of its leg in one Gradle invocation, then each list of `check.invocations` as an
+   invocation of its own. The primary leg runs `check.tasks` with `check.primary-tasks`; a further
+   leg runs `check.secondary-tasks`, by default `kotlinWorkflowHostTests`: the JVM tests and the
+   Kotlin/Native tests of the runner's own platform, from an init script of the workflow. A further
+   leg links no test binary of another platform and leaves Detekt, the API dump, JS and Wasm tests
+   and the assurance gate to the primary leg, which already did them. A project whose check differs
+   per runner, such as a JNI library built with MSVC on Windows, sets `check.secondary-tasks: [check]`. On Windows Gradle is
    started from PowerShell, so the build sees the environment of Windows itself: Git Bash renames
    variables such as `SystemRoot`, and MSBuild starts no compiler when a build hands on both names,
 4. on the primary leg, merges the SARIF files of Detekt and of the assurance gate into one run
@@ -210,7 +231,13 @@ checksums. Each build starts with `check.reproducible.clean-tasks` as a Gradle i
 its own, because Gradle does not order a clean before the tasks of an included build and would
 delete what it just built.
 
-Permissions: `contents: read`, `security-events: write`, `pull-requests: read`. No secrets.
+A further leg writes the Gradle cache of its runner only on the branches of
+`gradle.cache-write-secondary`, `main` by default: saving it costs a macOS or Windows leg one to
+two minutes, and on `develop` it reads what `main` saved.
+
+Permissions: `contents: read`, `security-events: write`, `pull-requests: read`. The only secret is
+the optional `GRADLE_ENCRYPTION_KEY`, and only on a push; see [the configuration
+cache](#the-configuration-cache-across-runs).
 
 ## security.yml
 
@@ -241,11 +268,26 @@ Permissions: `contents: read`, `pull-requests: read`. No secrets.
 
 ## snapshot.yml
 
-With `native.runners`, the natives are built first and collected by the publishing job; see
-[Native libraries](Native-Libraries.md). Builds `publish.build-tasks` without any secret, then runs `publish.tasks` one by one with the
-repository token, with `KREATE_SNAPSHOT=true` unless `snapshot.kreate-snapshot` is off. The job
-runs in the environment `snapshot.environment`; restrict that environment to the development
-branch. Uploads never run in parallel and are never cancelled. `snapshot.smoke` builds a
+Two jobs. `pipeline.yml` starts the first beside the check and the second once the check passed;
+the input `part` (`stage`, `upload` or `all`) picks them for a caller of its own.
+
+1. **Build the snapshot**, on `publish.runs-on`, without any secret and with the Gradle cache.
+   With `native.runners`, the natives are built first and collected here; see
+   [Native libraries](Native-Libraries.md). It sets `KREATE_SNAPSHOT=true` unless
+   `snapshot.kreate-snapshot` is off, builds `publish.build-tasks`, lists the publications, reads
+   the `maven-metadata.xml` of each publication and of its snapshot version from the snapshots
+   repository without a token, and runs `publish.tasks` into a directory of the runner through the
+   repository `KwStaging`, in one invocation. The metadata it read lets Gradle count the build on
+   and keep the snapshots the repository lists; a repository that cannot be read without a token
+   leaves the count to start at 1, which a consumer resolves all the same. The directory is kept as
+   the artifact `kotlin-workflow-snapshot` for one day.
+2. **Publish the snapshot**, on `runs-on`, with the repository token: it takes every file of that
+   artifact up to the snapshots repository, `release.upload.threads` at a time, tried again as a
+   release is, the metadata of the versions and then of the artifacts last. It starts no build and
+   restores no cache.
+
+The upload runs in the environment `snapshot.environment`; restrict that environment to the
+development branch. Uploads never run in parallel and are never cancelled. `snapshot.smoke` builds a
 consumer project against the snapshot afterwards. In its arguments `{version}` is the snapshot
 version, `{repository}` the snapshots repository and `{releases-repository}` the releases
 repository. A snapshot can depend on a released artifact of its own group, such as a develop

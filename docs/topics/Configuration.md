@@ -48,7 +48,8 @@ policy:
   `benchmark`.
 - `os` lists the runners of the check stage. The first is the primary leg: it alone runs
   `check.primary-tasks`, sends SARIF to code scanning and writes the summary. An entry is a
-  runner label, or `{name: ..., runs-on: [...]}` for a set of labels. A push to `develop` or
+  runner label, or `{name: ..., runs-on: [...]}` for a set of labels. Every further leg runs
+  `check.secondary-tasks`, the tests only its platform can run, instead of `check.tasks`. A push to `develop` or
   `main` and a tag check on `ubuntu-latest`, `windows-latest` and `macos-latest` by default, every
   other event on `ubuntu-latest`. A list replaces the default as a whole. A leg that waits longer
   than `timeout.queue` for its runner cancels the run; see

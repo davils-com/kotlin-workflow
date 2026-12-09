@@ -16,6 +16,25 @@ This is 2.0.0: it changes defaults, which `CONTRIBUTING.md` counts as breaking.
   hosts of every Kotlin/Native target; a pull request and every other event stay on Linux. A tag
   still takes the verdict of `main`, which checks on the same runners. A project that names its
   own `os` lists keeps them. **Breaking** for a project that relied on the Linux-only default.
+- **Further legs of the check run only the tests of their platform.** Every leg but the first
+  runs the new `check.secondary-tasks`, by default `kotlinWorkflowHostTests`: the JVM tests and the
+  Kotlin/Native tests of its own platform, added by an init script of the workflow. Such a leg no
+  longer links the test binaries of other platforms, which Kotlin then skipped, and leaves Detekt,
+  the API dump, JS and Wasm tests and the assurance gate to the first leg. On kore the macOS leg
+  took 32 minutes for a check whose Linux leg took 6. **Breaking** for a project whose check
+  differs per runner, such as a JNI library built with MSVC on Windows: it sets
+  `check.secondary-tasks: [check]`.
+- **Further legs write the Gradle cache on `main` only.** `gradle.cache-write-secondary` names the
+  branches, `[main]` by default; saving the cache cost a macOS or Windows leg one to two minutes of
+  every push to `develop`.
+- **A snapshot is built beside the check and uploaded without Gradle.** `snapshot.yml` has two
+  jobs: a build without any secret, with the Gradle cache, that runs while the check runs and
+  publishes into a directory kept as an artifact of the run, and an upload with the repository
+  token after the check passed, which starts no build and takes the files up several at a time on
+  `runs-on`. The build reads the metadata of the snapshots repository without a token, so Gradle
+  counts the build on as before. On kore the snapshot held the critical path for 9 minutes after
+  the check. `MAVEN_USERNAME` and `MAVEN_PASSWORD` of `snapshot.yml` are optional now, and its new
+  input `part` runs one of the two jobs.
 - **A release uploads file by file and resumes one that broke off.** With the new default
   `release.upload.mode: staged`, Gradle publishes the release into a directory of the runner, with
   the signing key and without the repository token, and every file then goes up on its own: tried
@@ -34,6 +53,13 @@ This is 2.0.0: it changes defaults, which `CONTRIBUTING.md` counts as breaking.
   leg of the check waits longer than `timeout.queue` for its runner, 30 minutes by default, and
   names the runner. A job that waits for a runner never times out on its own, so a waiting macOS
   leg held every later run of a branch. It uses `actions: write`, which the caller grants already.
+- **Several files at a time.** The staged upload of a release and the upload of a snapshot take
+  `release.upload.threads` files at a time, 8 by default: the artifacts first, then the module
+  files, then the POMs, a file before its signature and checksums, the metadata last. A staged
+  release publishes all its tasks in one Gradle invocation.
+- **The configuration cache across pushes.** With the optional secret `GRADLE_ENCRYPTION_KEY`,
+  which the template passes, setup-gradle keeps the configuration cache of the check legs and the
+  snapshot build from one push to the next. A pull request never gets the key.
 - **A timeout per runner.** `timeout.check-os` sets the timeout of a check leg by its runner
   label, `macos-latest: 60` by default; other legs keep `timeout.check`.
 - **Retries of an upload through Gradle.** A snapshot, and a release with
