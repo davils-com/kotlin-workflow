@@ -94,7 +94,7 @@ def native_problems:
     (if ($n.runners | length) > 0 and ($n["stage-task"] | length) == 0 then "native.stage-task: empty, but native.runners lists runners" else empty end),
     (if ($n.runners | length) > 0 and ($n["stage-directory"] | length) == 0 then "native.stage-directory: empty, but native.runners lists runners" else empty end);
 
-def freeform($rel): ($rel == ["env"]) or ($rel == ["schedule", "crons"]);
+def freeform($rel): ($rel == ["env"]) or ($rel == ["schedule", "crons"]) or ($rel == ["timeout", "check-os"]);
 
 def is_overrides($rel): ($rel | length) == 3 and $rel[0] == "policy" and $rel[2] == "overrides";
 
@@ -180,12 +180,32 @@ def fingerprint_input($config):
   }
   | canonical;
 
-def os_matrix:
+# Whole numbers of minutes that some options need, and the upload modes of a release.
+def whole($value; $min; $max): ($value | type) == "number" and $value >= $min and $value <= $max and $value == ($value | floor);
+
+def option_problems:
+  (.timeout["check-os"] | to_entries[]
+   | select(whole(.value; 1; 360) | not)
+   | "timeout.check-os.\(.key): expected a whole number of minutes from 1 to 360, got \(.value)"),
+  (if whole(.timeout.queue; 0; 360) then empty
+   else "timeout.queue: expected a whole number of minutes from 0 to 360, got \(.timeout.queue)" end),
+  (.release.upload.mode as $mode | if (["staged", "gradle"] | index($mode)) == null
+   then "release.upload.mode: '\(.release.upload.mode)' is not one of staged, gradle" else empty end),
+  (if whole(.release.upload.retries; 0; 20) then empty
+   else "release.upload.retries: expected a whole number from 0 to 20, got \(.release.upload.retries)" end),
+  (if whole(.release.upload["backoff-seconds"]; 0; 300) then empty
+   else "release.upload.backoff-seconds: expected a whole number from 0 to 300, got \(.release.upload["backoff-seconds"])" end),
+  (if whole(.publish.retries; 0; 10) then empty
+   else "publish.retries: expected a whole number from 0 to 10, got \(.publish.retries)" end);
+
+# A leg takes the timeout of its runner label from timeout.check-os, or timeout.check.
+def os_matrix($timeout):
   to_entries
   | map(.key as $index | .value
         | if type == "string" then {name: ., "runs-on": .}
           else {name: (.name // (.["runs-on"] | tostring)), "runs-on": .["runs-on"]} end
-        | . + {primary: ($index == 0)});
+        | . + {primary: ($index == 0)}
+        | .timeout = ((.["runs-on"] | if type == "string" then $timeout["check-os"][.] else null end) // $timeout.check));
 
 ($defaults) as $d
 | ($file // {}) as $f
@@ -226,7 +246,9 @@ def os_matrix:
                then ["check.reuse.wait-minutes: expected a whole number from 0 to 300, got \($wait)"]
                else [] end) as $reuseErrors
             | (($merged | argument_problems) + ($merged | environment_problems)) as $verificationErrors
-            | if ($stageErrors + $reuseErrors + $verificationErrors | length) > 0 then {errors: ($stageErrors + $reuseErrors + $verificationErrors)}
+            | [$merged | option_problems] as $optionErrors
+            | ($stageErrors + $reuseErrors + $verificationErrors + $optionErrors) as $allErrors
+            | if ($allErrors | length) > 0 then {errors: $allErrors}
               else
             (if $event == "tag" then released_version($merged) else "" end) as $version
             | (if ($merged.native.runners | length) > 0 then $merged.native.stages else [] end) as $nativeStages
@@ -248,7 +270,7 @@ def os_matrix:
                    "catalog-changed": ($changed == null
                      or ([.dependencies.catalog] + .dependencies.triggers | any(. as $path | $changed | index($path) != null)))
                  }) as $config
-            | ($policy.os | os_matrix) as $matrix
+            | ($policy.os | os_matrix($config.timeout)) as $matrix
             | ($sha != "" and $repository != "" and $workflowRepository != "" and $workflowSha != "") as $identified
             | {
                 config: $config,

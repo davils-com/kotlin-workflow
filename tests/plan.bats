@@ -666,3 +666,65 @@ YAML
   [ "$status" -eq 0 ]
   [ "$(output_value fingerprint)" = "$base" ]
 }
+
+@test "a leg takes the timeout of its runner, or the timeout of the check" {
+  push_to develop
+  export KW_CONFIG='policy: { push-develop: { os: [ubuntu-latest, macos-latest, { name: arm, runs-on: [self-hosted, arm64] }] } }'
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(output_value matrix | jq --raw-output '.[0].timeout')" = "45" ]
+  [ "$(output_value matrix | jq --raw-output '.[1].timeout')" = "60" ]
+  [ "$(output_value matrix | jq --raw-output '.[2].timeout')" = "45" ]
+}
+
+@test "a project sets the timeout of further runners and keeps the default of macOS" {
+  push_to develop
+  export KW_CONFIG='timeout: { check: 30, check-os: { windows-latest: 50 } }
+policy: { push-develop: { os: [ubuntu-latest, windows-latest, macos-latest] } }'
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(output_value matrix | jq --compact-output '[.[].timeout]')" = "[30,50,60]" ]
+}
+
+@test "the timeout of a leg leaves the fingerprint and the requirement alone" {
+  push_to develop
+  plan
+  [ "$status" -eq 0 ]
+  base="$(output_value fingerprint)"
+  requirement="$(output_value requirement)"
+  : >"$GITHUB_OUTPUT"
+  echo 'timeout: { check-os: { ubuntu-latest: 90 } }' >"$KW_CONFIG_FILE"
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(output_value fingerprint)" = "$base" ]
+  [ "$(output_value requirement)" = "$requirement" ]
+  [[ "$requirement" != *timeout* ]]
+}
+
+@test "the new options are validated" {
+  push_to develop
+  export KW_CONFIG='timeout: { queue: -1, check-os: { macos-latest: 0, windows-latest: two } }
+release: { upload: { mode: fast, retries: 1.5, backoff-seconds: 301 } }
+publish: { retries: 11 }'
+  plan
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"timeout.check-os.macos-latest: expected a whole number of minutes from 1 to 360, got 0"* ]]
+  [[ "$output" == *"timeout.check-os.windows-latest: expected a whole number"* ]]
+  [[ "$output" == *"timeout.queue: expected a whole number of minutes from 0 to 360, got -1"* ]]
+  [[ "$output" == *"release.upload.mode: 'fast' is not one of staged, gradle"* ]]
+  [[ "$output" == *"release.upload.retries: expected a whole number from 0 to 20, got 1.5"* ]]
+  [[ "$output" == *"release.upload.backoff-seconds: expected a whole number from 0 to 300, got 301"* ]]
+  [[ "$output" == *"publish.retries: expected a whole number from 0 to 10, got 11"* ]]
+}
+
+@test "a release uploads staged unless the project asks for Gradle" {
+  tag 1.0.0
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(config '.release.upload.mode')" = "staged" ]
+  : >"$GITHUB_OUTPUT"
+  export KW_CONFIG='release: { upload: { mode: gradle } }'
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(config '.release.upload.mode')" = "gradle" ]
+}

@@ -32,6 +32,14 @@ env: {}
 timeout:
   plan: 5
   check: 45
+  # The timeout of a check leg on one runner, by its label, in place of `check`. A runner that is
+  # not listed takes `check`.
+  check-os:
+    macos-latest: 60
+  # How long a leg of the check may wait for its runner, in minutes. A job that waits for a runner
+  # never times out on its own, and the account may run only a few macOS jobs at a time; past this
+  # the run is cancelled and names the runner it waited for. 0 waits without a limit.
+  queue: 30
   security: 30
   snapshot: 30
   release: 45
@@ -234,6 +242,10 @@ publish:
   build-tasks: [assemble]
   # Run in this order, one Gradle invocation each, with the secrets in scope.
   tasks: [publishAllPublicationsToDavilsRepository]
+  # How often an upload through Gradle is tried again after it failed, such as on a connection that
+  # was reset. Only a snapshot and a release with `release.upload.mode: gradle` upload through
+  # Gradle; a snapshot repository takes the same files again, a release repository does not.
+  retries: 2
   # The runner of the jobs that build and publish: the preflight and the upload of a release and the
   # upload of a snapshot. Empty means `runs-on`. A Kotlin/Native library that targets macOS
   # publishes from macos-latest, because only macOS builds every target of its release.
@@ -269,6 +281,17 @@ release:
     reject-snapshot: true
   # Looks every publication up in the repository first and uploads what is missing.
   preflight: true
+  upload:
+    # staged: Gradle publishes into a directory of the build, and every file goes up on its own,
+    # tried again on a network error, the metadata of a publication last. A release that broke
+    # off is resumed by running it again: a file the repository holds unchanged is skipped, one
+    # that differs stops the release. gradle: Gradle uploads to the repository directly, and a
+    # release that broke off half way cannot be released any more.
+    mode: staged
+    # How often one file is tried again after a network error, a 5xx or a 429.
+    retries: 4
+    # The wait before the first retry, doubled for every further one.
+    backoff-seconds: 5
   publications:
     # auto asks Gradle for the publications; explicit uses `list`.
     discovery: auto
