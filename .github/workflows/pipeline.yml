@@ -8,6 +8,8 @@ name: Pipeline
 #   reuse         on a push to main and on a tag, finds the verdict of an earlier run that checked
 #                 the same commit with the same check; anything in doubt checks here
 #   check         builds and verifies, once per commit; snapshot and release wait for it
+#   optional-check  checks on the runners of optional-os, such as macOS on a push to develop or
+#                 main; nothing waits for it but the verdict, which names a leg of it that passed
 #   verdict       records a green check, for a later run of the commit and for the release
 #   tag-check     on a tag, runs the tasks whose result depends on the tag
 #   security      scans, the dependency review of a pull request and the dependency graph
@@ -78,6 +80,8 @@ jobs:
       config: ${{ steps.plan.outputs.config }}
       stages: ${{ steps.plan.outputs.stages }}
       matrix: ${{ steps.plan.outputs.matrix }}
+      required-matrix: ${{ steps.plan.outputs.required-matrix }}
+      optional-matrix: ${{ steps.plan.outputs.optional-matrix }}
       version: ${{ steps.plan.outputs.version }}
       fingerprint: ${{ steps.plan.outputs.fingerprint }}
       requirement: ${{ steps.plan.outputs.requirement }}
@@ -161,8 +165,32 @@ jobs:
       pull-requests: read
     with:
       plan: ${{ needs.plan.outputs.config }}
-      matrix: ${{ needs.plan.outputs.matrix }}
+      matrix: ${{ needs.plan.outputs.required-matrix }}
     # Only a push hands the key on: the code of a pull request never meets it.
+    secrets:
+      GRADLE_ENCRYPTION_KEY: ${{ startsWith(fromJSON(needs.plan.outputs.config).run.event, 'push-') && secrets.GRADLE_ENCRYPTION_KEY || '' }}
+
+  # The legs of optional-os, on their own so that the snapshot does not wait for them. A leg that
+  # fails, or that GitHub found no runner for, does not fail the run. A release has none: whatever
+  # publishes a tag checks on every runner.
+  optional-check:
+    name: Optional check
+    needs: [plan, dependencies, reuse]
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success'
+          && needs.dependencies.result != 'failure' && needs.dependencies.outputs.pushed != 'true'
+          && needs.reuse.outputs.check-reused != 'true'
+          && fromJSON(needs.plan.outputs.stages).check
+          && needs.plan.outputs.optional-matrix != '[]' }}
+    uses: $/.github/workflows/check.yml
+    permissions:
+      contents: read
+      security-events: write
+      pull-requests: read
+    with:
+      plan: ${{ needs.plan.outputs.config }}
+      matrix: ${{ needs.plan.outputs.optional-matrix }}
+      optional: true
     secrets:
       GRADLE_ENCRYPTION_KEY: ${{ startsWith(fromJSON(needs.plan.outputs.config).run.event, 'push-') && secrets.GRADLE_ENCRYPTION_KEY || '' }}
 
@@ -187,22 +215,24 @@ jobs:
         uses: $/actions/check-watchdog
         with:
           config: ${{ needs.plan.outputs.config }}
-          matrix: ${{ needs.plan.outputs.matrix }}
+          matrix: ${{ needs.plan.outputs.required-matrix }}
           token: ${{ github.token }}
 
-  # Only a check whose every job succeeded leaves a verdict: every runner of the matrix, the
-  # reproducible build and the natives it builds. Pushes to develop and main keep it for the runs
-  # after them; a release names it in its attestation, and a tag keeps none.
+  # Only a check whose every job succeeded leaves a verdict: every required runner, the
+  # reproducible build and the natives it builds. It waits for the optional legs and names those
+  # that passed, by the jobs API. Pushes to develop and main keep it for the runs after them; a
+  # release names it in its attestation, and a tag keeps none.
   verdict:
     name: Record the verdict
-    needs: [plan, check]
+    needs: [plan, check, optional-check]
     if: >-
       ${{ !cancelled() && needs.check.result == 'success' && needs.plan.outputs.fingerprint != ''
           && (contains(fromJSON('["push-develop", "push-main", "tag"]'), fromJSON(needs.plan.outputs.config).run.event)
               || fromJSON(needs.plan.outputs.stages).release) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      actions: read
     outputs:
       verdict: ${{ steps.verdict.outputs.verdict }}
     steps:
@@ -213,6 +243,7 @@ jobs:
           config: ${{ needs.plan.outputs.config }}
           fingerprint: ${{ needs.plan.outputs.fingerprint }}
           matrix: ${{ needs.plan.outputs.matrix }}
+          token: ${{ github.token }}
           workflow-repository: ${{ job.workflow_repository }}
           workflow-sha: ${{ job.workflow_sha }}
           upload: ${{ startsWith(fromJSON(needs.plan.outputs.config).run.event, 'push-') }}
@@ -345,10 +376,11 @@ jobs:
 
   # The one status check to require. A stage that was skipped on purpose counts as passed, so a
   # change of documentation alone still reports a result. A snapshot or a release the plan started
-  # and that did not run, because no green check stood behind it, fails.
+  # and that did not run, because no green check stood behind it, fails. The optional check never
+  # fails it.
   gate:
     name: Pipeline
-    needs: [plan, dependencies, reuse, check, verdict, tag-check, security, snapshot-stage, snapshot, release, benchmark]
+    needs: [plan, dependencies, reuse, check, optional-check, verdict, tag-check, security, snapshot-stage, snapshot, release, benchmark]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -369,9 +401,15 @@ jobs:
 
           # A lookup that failed leaves the check to the run, so it fails the run only when the
           # check did not run either.
+          if jq --exit-status '(.["optional-check"].result // "skipped") | . != "success" and . != "skipped"' \
+               <<<"$KW_RESULTS" >/dev/null; then
+            echo "::warning::The optional check did not pass. It holds nothing up; a tag checks on its runners itself."
+          fi
+
           failed="$(jq --raw-output '
             (.check.result // "skipped") as $check
-            | [to_entries[] | select(.value.result == "failure" or .value.result == "cancelled")
+            | [to_entries[] | select(.key != "optional-check")
+               | select(.value.result == "failure" or .value.result == "cancelled")
                | select(.key != "reuse" or $check == "skipped") | .key] | join(", ")' <<<"$KW_RESULTS")"
           if [ -z "$failed" ]; then
             failed="$(jq --raw-output --argjson stages "$KW_STAGES" \

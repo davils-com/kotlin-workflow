@@ -17,7 +17,7 @@ your project. The part that matters:
 ```yaml
 jobs:
   pipeline:
-    uses: davils-com/kotlin-workflow/.github/workflows/pipeline.yml@COMMIT # v1.3.0
+    uses: davils-com/kotlin-workflow/.github/workflows/pipeline.yml@COMMIT # v2.0.0
     permissions:
       contents: write
       actions: write
@@ -86,6 +86,10 @@ policy:
 | Tag | check, release |
 | Schedule | security: assurance, Trivy, repository scan, SBOM |
 | Merge queue, manual run | check |
+
+Develop and main check on Linux and Windows and, as an optional runner, on macOS: the snapshot
+does not wait for it, and a leg that GitHub finds no runner for leaves the pipeline green. A tag
+checks on all three.
 
 A change that touches nothing but documentation skips every stage and still reports a green
 check.

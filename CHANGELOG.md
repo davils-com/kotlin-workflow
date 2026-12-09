@@ -5,17 +5,17 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 2.0.0 - 2026-12-09
 
-This is 2.0.0: it changes defaults, which `CONTRIBUTING.md` counts as breaking.
+It changes defaults and removes the docs stage, which `CONTRIBUTING.md` counts as breaking.
 
 ### Changed
 
 - **Develop, main and tags check on Linux, Windows and macOS by default.** The `os` lists of
   `push-develop`, `push-main` and `tag` are `[ubuntu-latest, windows-latest, macos-latest]`, the
-  hosts of every Kotlin/Native target; a pull request and every other event stay on Linux. A tag
-  still takes the verdict of `main`, which checks on the same runners. A project that names its
-  own `os` lists keeps them. **Breaking** for a project that relied on the Linux-only default.
+  hosts of every Kotlin/Native target; a pull request and every other event stay on Linux. On
+  develop and main macOS is optional (see below); a tag needs it. A project that names its own
+  `os` lists keeps them. **Breaking** for a project that relied on the Linux-only default.
 - **Further legs of the check run only the tests of their platform.** Every leg but the first
   runs the new `check.secondary-tasks`, by default `kotlinWorkflowHostTests`: the JVM tests and the
   Kotlin/Native tests of its own platform, added by an init script of the workflow. Such a leg no
@@ -61,8 +61,18 @@ This is 2.0.0: it changes defaults, which `CONTRIBUTING.md` counts as breaking.
 
 ### Added
 
+- **Optional runners.** The new `policy.<event>.optional-os` names runners of `os` that hold
+  nothing up, `[macos-latest]` for `push-develop` and `push-main`, `[]` everywhere else. Their
+  legs run in the new job `optional-check` of `pipeline.yml`, beside the check: the snapshot does
+  not wait for them, and a leg that fails, or that GitHub finds no hosted runner for (it gives up
+  after about 15 minutes), leaves the pipeline green with a warning. The verdict waits for them
+  and names a leg only when the jobs API reports its job as passed, so a tag takes the verdict of
+  `main` only when macOS passed there and checks on every runner itself otherwise. Whenever the
+  release stage runs, every runner is required. The primary runner cannot be optional; a name
+  that is not in `os` is ignored. `check.yml` takes the input `optional`, which sets
+  `continue-on-error` and leaves out the natives and the reproducible build.
 - **The watchdog of the queue.** The new job `watchdog` of `pipeline.yml` cancels the run when a
-  leg of the check waits longer than `timeout.queue` for its runner, 30 minutes by default, and
+  required leg of the check waits longer than `timeout.queue` for its runner, 30 minutes by default, and
   names the runner. A job that waits for a runner never times out on its own, so a waiting macOS
   leg held every later run of a branch. It uses `actions: write`, which the caller grants already.
 - **Several files at a time.** The staged upload of a release and the upload of a snapshot take

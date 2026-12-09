@@ -14,7 +14,8 @@
 #   - the verdict in it names this fingerprint, commit, repository, kotlin-workflow, run, event
 #     and branch and says success,
 #   - it names every runner of this run, with the same name and labels and the same primary one,
-#     and the jobs API reports the check job of each of them as successful on those labels,
+#     and the jobs API reports the check job of each of them as successful on those labels; an
+#     optional leg of the earlier run counts when its job of the optional check passed,
 #   - its reproducible build ran and the jobs API reports it as successful, when this run asks for
 #     one.
 #
@@ -238,7 +239,7 @@ judge() {
            | first) as $verified
         | if $verified == null then "it did not check on \($leg.name)"
           elif $verified.primary != $leg.primary then "its primary runner was another"
-          elif succeeded("(^| / )Check / Check \\(\($leg.name | quoted)\\)$"; $leg["runs-on"] | labels) | not
+          elif succeeded("(^| / )(Optional check|Check) / Check \\(\($leg.name | quoted)\\)$"; $leg["runs-on"] | labels) | not
           then "the jobs API reports no successful check on \($leg.name) with the labels \($leg["runs-on"] | labels | join(", "))"
           else empty end),
        if $requirement.reproducible

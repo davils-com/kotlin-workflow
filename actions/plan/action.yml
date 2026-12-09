@@ -39,8 +39,14 @@ outputs:
     description: A JSON object of stage names and whether each runs.
     value: ${{ steps.plan.outputs.stages }}
   matrix:
-    description: The runners of the check stage as a JSON list.
+    description: The runners of the check stage as a JSON list; an optional one says so.
     value: ${{ steps.plan.outputs.matrix }}
+  required-matrix:
+    description: The runners of the check stage the run waits for, as a JSON list.
+    value: ${{ steps.plan.outputs.required-matrix }}
+  optional-matrix:
+    description: The runners of the check stage that hold nothing up, as a JSON list.
+    value: ${{ steps.plan.outputs.optional-matrix }}
   event:
     description: The event the policy was chosen for.
     value: ${{ steps.plan.outputs.event }}

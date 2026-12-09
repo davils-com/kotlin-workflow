@@ -67,7 +67,7 @@ jobs() {
   for entry in "$@"; do
     entries="$(jq --compact-output --arg name "Pipeline / ${entry%=*}" --arg conclusion "${entry#*=}" \
       --arg labels "${LABELS:-}" '
-      ([$name | capture("Check / Check \\((?<label>.*)\\)$") | .label] | first) as $leg
+      ([$name | capture("[Cc]heck / Check \\((?<label>.*)\\)$") | .label] | first) as $leg
       | . + [{name: $name,
               status: (if $conclusion == "-" then "in_progress" else "completed" end),
               conclusion: (if $conclusion == "-" then null else $conclusion end),
@@ -513,6 +513,50 @@ green_develop_run() {
   reuse
   [ "$(output_value reused)" = "true" ]
   [ "$(output_value verdict | jq --raw-output '.["run-url"]')" = "https://github.com/$repo/actions/runs/1000" ]
+}
+
+# optional_verdict <macOS job conclusion> writes the verdict of run 1000 with an optional macOS leg;
+# a conclusion of none leaves the jobs of the run unreadable.
+optional_verdict() {
+  export GITHUB_RUN_ID=1000 GITHUB_RUN_ATTEMPT=1 KW_RUN_ATTEMPT=1 GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main
+  export KW_MATRIX='[{"name": "ubuntu-latest", "runs-on": "ubuntu-latest", "primary": true, "optional": false},
+                     {"name": "macos-latest", "runs-on": "macos-latest", "primary": false, "optional": true}]'
+  export KW_DIRECTORY="$workspace/written"
+  [ "$1" = none ] || jq --null-input --compact-output --arg conclusion "$1" '{total_count: 2, jobs: [
+      {name: "Pipeline / Check / Check (ubuntu-latest)", status: "completed", conclusion: "success"},
+      {name: "Pipeline / Optional check / Check (macos-latest)", status: "completed", conclusion: $conclusion}]}' \
+    | gh_answer "repos/$repo/actions/runs/1000/attempts/1/jobs"
+  KW_CONFIG="$(jq --compact-output '.run = {"native-stages": []}' <<<"$KW_CONFIG")" \
+    run "$repository_root/actions/check-verdict/write.sh"
+}
+
+@test "the verdict names an optional leg only when it passed" {
+  optional_verdict success
+  [ "$status" -eq 0 ]
+  [ "$(jq --compact-output '[.legs[].name]' "$workspace/written/verdict.json")" = '["ubuntu-latest","macos-latest"]' ]
+  optional_verdict failure
+  [ "$status" -eq 0 ]
+  [ "$(jq --compact-output '[.legs[].name]' "$workspace/written/verdict.json")" = '["ubuntu-latest"]' ]
+  [[ "$output" == *"The optional leg macos-latest did not pass"* ]]
+  rm "$workspace/gh/repos/$repo/actions/runs/1000/attempts/1/jobs.answer"
+  optional_verdict none
+  [ "$status" -eq 0 ]
+  [ "$(jq --compact-output '[.legs[].name]' "$workspace/written/verdict.json")" = '["ubuntu-latest"]' ]
+  [[ "$output" == *"could not be read"* ]]
+}
+
+@test "a tag takes the macOS leg of the optional check of main" {
+  require ubuntu-latest macos-latest
+  runs '{"id": 1000, "branch": "main"}'
+  jobs 1000 "Check / Check (ubuntu-latest)=success" "Optional check / Check (macos-latest)=success"
+  verdict 1000 '.ref = "refs/heads/main" | .legs += [{name: "macos-latest", "runs-on": "macos-latest", primary: false, result: "success"}]'
+  reuse
+  [ "$(output_value reused)" = "true" ]
+  : >"$GITHUB_OUTPUT"
+  jobs 1000 "Check / Check (ubuntu-latest)=success" "Optional check / Check (macos-latest)=failure"
+  reuse
+  [ "$(output_value reused)" = "false" ]
+  [[ "$(output_value reason)" == *"no successful check on macos-latest"* ]]
 }
 
 @test "check-verdict refuses to write a verdict without a fingerprint" {

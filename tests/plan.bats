@@ -761,16 +761,64 @@ publish: { retries: 11 }'
   done
 }
 
-@test "a tag asks the verdict for the runners that main checks on" {
+@test "a tag asks the verdict for every runner, main only for the required ones" {
   push_to main
   plan
   [ "$status" -eq 0 ]
-  main="$(output_value requirement)"
+  [ "$(output_value requirement | jq --compact-output '[.legs[].name]')" = '["ubuntu-latest","windows-latest"]' ]
   : >"$GITHUB_OUTPUT"
   tag 1.0.0
   plan
   [ "$status" -eq 0 ]
-  [ "$(output_value requirement)" = "$main" ]
+  [ "$(output_value requirement | jq --compact-output '[.legs[].name]')" = '["ubuntu-latest","windows-latest","macos-latest"]' ]
+}
+
+@test "macOS holds up neither develop nor main, and a tag needs it" {
+  local event
+  for event in "push_to develop" "push_to main"; do
+    : >"$GITHUB_OUTPUT"
+    $event
+    plan
+    [ "$status" -eq 0 ]
+    [ "$(output_value matrix | jq --compact-output '[.[].optional]')" = '[false,false,true]' ]
+    [ "$(output_value required-matrix | jq --compact-output '[.[].name]')" = '["ubuntu-latest","windows-latest"]' ]
+    [ "$(output_value optional-matrix | jq --compact-output '[.[].name]')" = '["macos-latest"]' ]
+    grep -q 'macos-latest (optional)' "$GITHUB_STEP_SUMMARY"
+  done
+  : >"$GITHUB_OUTPUT"
+  tag 1.0.0
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(output_value optional-matrix)" = "[]" ]
+  [ "$(output_value required-matrix | jq 'length')" = "3" ]
+}
+
+@test "a run that releases needs every runner" {
+  export KW_EVENT_NAME=workflow_dispatch KW_REF=refs/heads/develop KW_REF_NAME=develop
+  echo 'policy: { workflow-dispatch: { os: [ubuntu-latest, macos-latest], optional-os: [macos-latest] } }' >"$KW_CONFIG_FILE"
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(output_value optional-matrix | jq --compact-output '[.[].name]')" = '["macos-latest"]' ]
+  : >"$GITHUB_OUTPUT"
+  export KW_STAGES='check, release'
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(output_value optional-matrix)" = "[]" ]
+  [ "$(output_value requirement | jq --compact-output '[.legs[].name]')" = '["ubuntu-latest","macos-latest"]' ]
+}
+
+@test "the primary runner cannot be optional, and a runner the project dropped is no error" {
+  push_to develop
+  echo 'policy: { push-develop: { optional-os: [ubuntu-latest] } }' >"$KW_CONFIG_FILE"
+  plan
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"optional-os: 'ubuntu-latest' is the primary runner"* ]]
+  : >"$GITHUB_OUTPUT"
+  echo 'policy: { push-develop: { os: [ubuntu-latest] } }' >"$KW_CONFIG_FILE"
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(output_value optional-matrix)" = "[]" ]
+  [ "$(output_value required-matrix | jq --compact-output '[.[].name]')" = '["ubuntu-latest"]' ]
 }
 
 @test "the watch of the queue outlasts the wait for an earlier check" {
