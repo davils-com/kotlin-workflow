@@ -45,7 +45,19 @@ This is 2.0.0: it changes defaults, which `CONTRIBUTING.md` counts as breaking.
   publication goes up last, merged with the versions the repository lists, so a version is listed
   only once every file of the release exists. konfetti 2.1.0 was lost to a connection reset in the
   middle of its macOS klib, which this resumes. `release.upload.mode: gradle` keeps the direct
-  upload.
+  upload. A resume needs a rebuild that is byte for byte the same: the JVM jars, POMs and sources
+  of kore 3.3.0 rebuilt elsewhere were, its klibs were not, because a klib holds the absolute paths
+  of its sources. A rerun of the release job builds in the same path on the same runner, so its
+  klibs match; a klib built in another place stops the release as a conflict.
+
+### Removed
+
+- **The docs stage.** `docs.yml`, the job `docs` of `pipeline.yml`, the stage name `docs`, the
+  options `docs.*` and `timeout.docs` are gone, and `push-main` runs `[check]`. A configuration
+  that still names them fails the plan. A change that touches only ignored paths now skips every
+  stage. The caller no longer grants `pages: write`. **Breaking.**
+- **The Writerside documentation of this repository** and its workflow `self-docs.yml`. Every
+  option is described in `actions/plan/defaults.yml`, every workflow in its header comment.
 
 ### Added
 

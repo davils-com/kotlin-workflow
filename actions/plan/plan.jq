@@ -3,7 +3,7 @@
 # $refName, $cron, $draft, $stagesInput, $dryRun, $sha, $repository, $workflowRepository,
 # $workflowSha (strings), $changed (array of paths or null).
 
-def stage_names: ["dependencies", "check", "security", "snapshot", "release", "docs", "benchmark"];
+def stage_names: ["dependencies", "check", "security", "snapshot", "release", "benchmark"];
 
 def native_platforms: ["linux", "windows", "macos"] | map(. as $os | ["x86_64", "aarch64"] | map($os + "-" + .)) | add;
 
@@ -244,7 +244,7 @@ def os_matrix($config; $cacheMode; $secondaryCacheMode):
                and ([$changed[] | . as $path | any($ignored[]; . as $re | $path | test($re))] | all)) as $onlyIgnored
             | ($draft == "true" and ($merged["pull-request"].drafts | not)) as $skippedDraft
             | (if $skippedDraft then []
-               elif $filtered and $onlyIgnored and ($stagesInput | length) == 0 then ($wanted | map(select(. == "docs")))
+               elif $filtered and $onlyIgnored and ($stagesInput | length) == 0 then []
                else $wanted end) as $stages
             | ([$stages[] | select(. == "snapshot" or . == "release")]) as $publishing
             | (if ($publishing | length) > 0 and ($stages | index("check")) == null

@@ -29,12 +29,11 @@ jobs:
       security-events: write
       id-token: write
       attestations: write
-      pages: write
       pull-requests: read
     with:
       # The whole pipeline, whatever the event: this run tests the workflows, not a change of the
       # fixture.
-      stages: check,security,docs,benchmark
+      stages: check,security,benchmark
       config: |
         working-directory: fixtures/library
         paths:
@@ -55,8 +54,6 @@ jobs:
             enabled: false
           dependency-submission:
             enabled: false
-        docs:
-          engine: none
         benchmark:
           tasks: [help]
           summary: ""
@@ -321,7 +318,6 @@ jobs:
       security-events: write
       id-token: write
       attestations: write
-      pages: write
       pull-requests: read
     with:
       stages: check,release

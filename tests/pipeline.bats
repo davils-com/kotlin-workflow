@@ -99,11 +99,11 @@ gate() {
 }
 
 @test "the pipeline passes a release that ran and stages skipped on purpose" {
-  gate '{"plan": {"result": "success"}, "check": {"result": "skipped"}, "reuse": {"result": "success"}, "release": {"result": "success"}, "docs": {"result": "skipped"}}' \
-    '{"check": true, "release": true, "docs": false}'
+  gate '{"plan": {"result": "success"}, "check": {"result": "skipped"}, "reuse": {"result": "success"}, "release": {"result": "success"}, "benchmark": {"result": "skipped"}}' \
+    '{"check": true, "release": true, "benchmark": false}'
   [ "$status" -eq 0 ]
   gate '{"plan": {"result": "success"}, "check": {"result": "skipped"}, "snapshot": {"result": "skipped"}}' \
-    '{"check": false, "snapshot": false, "docs": true}'
+    '{"check": false, "snapshot": false, "benchmark": true}'
   [ "$status" -eq 0 ]
 }
 

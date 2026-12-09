@@ -13,12 +13,11 @@ name: Pipeline
 #   security      scans, the dependency review of a pull request and the dependency graph
 #   snapshot      publishes <version>-SNAPSHOT
 #   release       publishes a tag
-#   docs          builds and deploys the documentation
 #   benchmark     runs the benchmarks
 #
 # The caller grants the permissions of every stage, because GitHub checks them for each job a
 # workflow could run before it starts: contents: write, actions: write, security-events: write,
-# id-token: write, attestations: write, pages: write, pull-requests: read.
+# id-token: write, attestations: write, pull-requests: read.
 
 on:
   workflow_call:
@@ -333,19 +332,6 @@ jobs:
       SIGNING_KEY_ID: ${{ secrets.SIGNING_KEY_ID }}
       SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
 
-  docs:
-    name: Docs
-    needs: plan
-    if: ${{ fromJSON(needs.plan.outputs.stages).docs }}
-    uses: $/.github/workflows/docs.yml
-    permissions:
-      contents: read
-      pages: write
-      id-token: write
-      pull-requests: read
-    with:
-      plan: ${{ needs.plan.outputs.config }}
-
   benchmark:
     name: Benchmark
     needs: plan
@@ -362,7 +348,7 @@ jobs:
   # and that did not run, because no green check stood behind it, fails.
   gate:
     name: Pipeline
-    needs: [plan, dependencies, reuse, check, verdict, tag-check, security, snapshot-stage, snapshot, release, docs, benchmark]
+    needs: [plan, dependencies, reuse, check, verdict, tag-check, security, snapshot-stage, snapshot, release, benchmark]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

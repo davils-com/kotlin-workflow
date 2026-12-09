@@ -38,9 +38,6 @@ version: 1
 #   github-release:
 #     notes: task
 
-# docs:
-#   engine: dokka
-
 # How a pull request of Dependabot repairs itself after the version catalog changed.
 # dependencies:
 #   lock:

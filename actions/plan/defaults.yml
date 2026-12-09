@@ -47,7 +47,6 @@ timeout:
   snapshot: 30
   release: 45
   native: 45
-  docs: 20
   benchmark: 45
 
 retention:
@@ -82,7 +81,7 @@ branches:
   develop: develop
 
 paths:
-  # A push or pull request that changes nothing but these files skips every stage except docs.
+  # A push or pull request that changes nothing but these files skips every stage.
   ignore: ["**/*.md", "docs/**", "LICENSE"]
 
 pull-request:
@@ -118,7 +117,7 @@ policy:
         repository-scan: { enabled: false }
         sbom: { enabled: false }
   push-main:
-    stages: [check, docs]
+    stages: [check]
     os: [ubuntu-latest, windows-latest, macos-latest]
     overrides: {}
   push-other:
@@ -208,8 +207,7 @@ check:
     artifacts: ["**/build/libs/*.jar"]
   # A commit is checked once. A push to main and a tag take the verdict of an earlier run of the
   # same workflow for the same commit, a push to develop or to main, when that run checked the same
-  # configuration on at least the same runners; anything in doubt checks in full. See
-  # docs/topics/Workflows.md.
+  # configuration on at least the same runners; anything in doubt checks in full.
   reuse:
     enabled: true
     # How long to wait for the check of an earlier run that is still going, before checking here.
@@ -371,20 +369,6 @@ native:
   # Added to `publish.build-tasks` while the natives are published, so that a stage that does not
   # fit the build stops it before any secret exists.
   build-tasks: [kreateJniNativeJars]
-
-docs:
-  # none, dokka or writerside
-  engine: none
-  dokka:
-    tasks: [dokkaGenerate]
-    output: build/dokka/html
-  writerside:
-    instance: ""
-    docker-version: ""
-    check: true
-  pages:
-    enabled: true
-    environment: github-pages
 
 benchmark:
   tasks: [kreateBenchmarkCheck]

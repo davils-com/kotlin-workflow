@@ -6,7 +6,7 @@
 #
 # Dependabot changes versions only. For a project that locks its dependencies or verifies them
 # with gradle/verification-metadata.xml, the dependencies stage of the pipeline regenerates both
-# and commits them to the pull request, see docs/topics/Dependency-Updates.md of kotlin-workflow.
+# and commits them to the pull request, see the dependencies stage of kotlin-workflow.
 version: 2
 
 updates:

@@ -27,8 +27,8 @@ That needs `actionlint`, `zizmor`, `shellcheck`, `bats`, `jq` and `yq`.
 - **A job that holds a secret** restores no cache, keeps the configuration cache off and builds
   before the secret is in scope.
 - **A removed option or a changed default is breaking** and needs a major version.
-- **The documentation is a Writerside project** in `docs`. A new topic goes into `docs/kw.tree`;
-  a link out of the documentation is a full URL, because Writerside checks every relative one.
+- **The documentation is the comments**: every option is described in
+  `actions/plan/defaults.yml`, every workflow and script in its header comment.
 
 ## Commits
 

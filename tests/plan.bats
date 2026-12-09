@@ -208,14 +208,26 @@ YAML
   grep -q "only ignored paths changed" "$GITHUB_STEP_SUMMARY"
 }
 
-@test "a change of documentation on main still builds the docs" {
+@test "a change of documentation on main runs nothing" {
   push_to main
-  printf 'docs/topics/Home.md\n' >"$workspace/changed"
+  printf 'README.md\n' >"$workspace/changed"
   export KW_CHANGED_FILES="$workspace/changed"
   plan
   [ "$status" -eq 0 ]
-  [ "$(stage check)" = "false" ]
-  [ "$(stage docs)" = "true" ]
+  [ "$(output_value stages | jq '[.[] | select(.)] | length')" = "0" ]
+}
+
+@test "the docs stage is gone" {
+  export KW_EVENT_NAME=workflow_dispatch KW_REF=refs/heads/develop KW_REF_NAME=develop
+  export KW_STAGES='check, docs'
+  plan
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"unknown stage: docs"* ]]
+  : >"$GITHUB_OUTPUT"
+  unset KW_STAGES
+  echo 'docs: { engine: dokka }' >"$KW_CONFIG_FILE"
+  plan
+  [ "$status" -ne 0 ]
 }
 
 @test "one changed source file keeps every stage" {
@@ -267,11 +279,11 @@ YAML
 
 @test "the stages input replaces the policy and is validated" {
   export KW_EVENT_NAME=workflow_dispatch KW_REF=refs/heads/develop KW_REF_NAME=develop
-  export KW_STAGES='check, release, docs'
+  export KW_STAGES='check, release, benchmark'
   plan
   [ "$status" -eq 0 ]
   [ "$(stage release)" = "true" ]
-  [ "$(stage docs)" = "true" ]
+  [ "$(stage benchmark)" = "true" ]
   [ "$(stage check)" = "true" ]
   [ "$(stage security)" = "false" ]
   : >"$GITHUB_OUTPUT"
@@ -347,7 +359,7 @@ YAML
 
 @test "publishing without the check stage is refused" {
   export KW_EVENT_NAME=workflow_dispatch KW_REF=refs/heads/develop KW_REF_NAME=develop
-  export KW_STAGES='release, docs'
+  export KW_STAGES='release, benchmark'
   plan
   [ "$status" -eq 1 ]
   [[ "$output" == *"release publishes only what a check verified"* ]]
@@ -499,7 +511,7 @@ YAML
 }
 
 @test "a push to main without the check stage looks for no verdict" {
-  echo 'policy: { push-main: { stages: [docs] } }' >"$KW_CONFIG_FILE"
+  echo 'policy: { push-main: { stages: [benchmark] } }' >"$KW_CONFIG_FILE"
   push_to main
   plan
   [ "$(output_value reuse)" = "false" ]
