@@ -5,6 +5,19 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 2.0.2 - 2026-12-09
+
+### Fixed
+
+- **A tag no longer waits for the optional legs of the run it takes the check from.** The verdict
+  of a push waited for the optional check, so the tag of a commit on main waited up to
+  `check.reuse.wait-minutes` for a macOS leg it did not need, gave up and checked again: Kreate's
+  5.9.1 lost half an hour. `verdict` now records the required runners as soon as they passed, and
+  the new job `optional-verdict` ("Record the verdict with the optional legs") replaces it once
+  the optional check ended, naming the legs that passed. A tag that asks for an optional runner
+  waits for that job while the run is still checking on it; one that does not takes the verdict
+  at once. The pipeline stays green when the new job fails, as it does for the optional check.
+
 ## 2.0.1 - 2026-12-09
 
 ### Fixed

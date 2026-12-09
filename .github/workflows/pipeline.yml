@@ -9,8 +9,11 @@ name: Pipeline
 #                 the same commit with the same check; anything in doubt checks here
 #   check         builds and verifies, once per commit; snapshot and release wait for it
 #   optional-check  checks on the runners of optional-os, such as macOS on a push to develop or
-#                 main; nothing waits for it but the verdict, which names a leg of it that passed
-#   verdict       records a green check, for a later run of the commit and for the release
+#                 main; nothing waits for it but optional-verdict
+#   verdict       records a green check of the required runners, for a later run of the commit
+#                 and for the release
+#   optional-verdict  records the verdict again once the optional check ended, naming its legs
+#                 that passed
 #   tag-check     on a tag, runs the tasks whose result depends on the tag
 #   security      scans, the dependency review of a pull request and the dependency graph
 #   snapshot      publishes <version>-SNAPSHOT
@@ -219,12 +222,13 @@ jobs:
           token: ${{ github.token }}
 
   # Only a check whose every job succeeded leaves a verdict: every required runner, the
-  # reproducible build and the natives it builds. It waits for the optional legs and names those
-  # that passed, by the jobs API. Pushes to develop and main keep it for the runs after them; a
-  # release names it in its attestation, and a tag keeps none.
+  # reproducible build and the natives it builds. It does not wait for the optional legs, so a tag
+  # of the commit can take it while they still run; optional-verdict adds them. Pushes to develop
+  # and main keep it for the runs after them; a release names it in its attestation, and a tag
+  # keeps none.
   verdict:
     name: Record the verdict
-    needs: [plan, check, optional-check]
+    needs: [plan, check]
     if: >-
       ${{ !cancelled() && needs.check.result == 'success' && needs.plan.outputs.fingerprint != ''
           && (contains(fromJSON('["push-develop", "push-main", "tag"]'), fromJSON(needs.plan.outputs.config).run.event)
@@ -242,11 +246,36 @@ jobs:
         with:
           config: ${{ needs.plan.outputs.config }}
           fingerprint: ${{ needs.plan.outputs.fingerprint }}
-          matrix: ${{ needs.plan.outputs.matrix }}
+          matrix: ${{ needs.plan.outputs.required-matrix }}
           token: ${{ github.token }}
           workflow-repository: ${{ job.workflow_repository }}
           workflow-sha: ${{ job.workflow_sha }}
           upload: ${{ startsWith(fromJSON(needs.plan.outputs.config).run.event, 'push-') }}
+
+  # Replaces the verdict of a push once the optional check ended: the same verdict, plus every
+  # optional leg the jobs API reports as passed, for a tag that asks for that runner. A leg that
+  # failed or got no runner is left out, and such a tag checks on it itself.
+  optional-verdict:
+    name: Record the verdict with the optional legs
+    needs: [plan, check, optional-check, verdict]
+    if: >-
+      ${{ !cancelled() && needs.verdict.result == 'success'
+          && needs.plan.outputs.optional-matrix != '[]'
+          && startsWith(fromJSON(needs.plan.outputs.config).run.event, 'push-') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: Record the verdict with the optional legs
+        uses: $/actions/check-verdict
+        with:
+          config: ${{ needs.plan.outputs.config }}
+          fingerprint: ${{ needs.plan.outputs.fingerprint }}
+          matrix: ${{ needs.plan.outputs.matrix }}
+          token: ${{ github.token }}
+          workflow-repository: ${{ job.workflow_repository }}
+          workflow-sha: ${{ job.workflow_sha }}
 
   # A tag changes what some tasks see: the version is the tag's and no snapshot, and the newest
   # tag is the one being released. These tasks run on every tag, whether or not the check ran.
@@ -376,11 +405,11 @@ jobs:
 
   # The one status check to require. A stage that was skipped on purpose counts as passed, so a
   # change of documentation alone still reports a result. A snapshot or a release the plan started
-  # and that did not run, because no green check stood behind it, fails. The optional check never
-  # fails it.
+  # and that did not run, because no green check stood behind it, fails. The optional check and the
+  # verdict that names its legs never fail it.
   gate:
     name: Pipeline
-    needs: [plan, dependencies, reuse, check, optional-check, verdict, tag-check, security, snapshot-stage, snapshot, release, benchmark]
+    needs: [plan, dependencies, reuse, check, optional-check, verdict, optional-verdict, tag-check, security, snapshot-stage, snapshot, release, benchmark]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -405,10 +434,14 @@ jobs:
                <<<"$KW_RESULTS" >/dev/null; then
             echo "::warning::The optional check did not pass. It holds nothing up; a tag checks on its runners itself."
           fi
+          if jq --exit-status '(.["optional-verdict"].result // "skipped") | . != "success" and . != "skipped"' \
+               <<<"$KW_RESULTS" >/dev/null; then
+            echo "::warning::The verdict with the optional legs was not recorded. A tag checks on those runners itself."
+          fi
 
           failed="$(jq --raw-output '
             (.check.result // "skipped") as $check
-            | [to_entries[] | select(.key != "optional-check")
+            | [to_entries[] | select(.key != "optional-check" and .key != "optional-verdict")
                | select(.value.result == "failure" or .value.result == "cancelled")
                | select(.key != "reuse" or $check == "skipped") | .key] | join(", ")' <<<"$KW_RESULTS")"
           if [ -z "$failed" ]; then
