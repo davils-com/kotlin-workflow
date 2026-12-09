@@ -684,9 +684,12 @@ except local_trust.Unknown:
 
 # Every step of the workflows that starts Gradle, as {job, index, if} per workflow file: a step of
 # an action whose scripts start Gradle, the dependency graph action, or a run that calls Gradle.
+# Only the files that run something count: a script or an action.yml. A word such as the upload
+# mode "gradle" in plan.jq or in the defaults starts nothing.
 gradle_launchers() {
   local actions
-  actions="$(cd "$repository_root/actions" && grep -l -E '(^|[^A-Za-z0-9_./-])(\./)?gradlew?(\.bat)?([[:space:]"]|$)' -r . \
+  actions="$(cd "$repository_root/actions" && find . -type f \( -name '*.sh' -o -name '*.ps1' -o -name '*.py' -o -name action.yml \) -print0 \
+    | xargs -0 grep -l -E '(^|[^A-Za-z0-9_./-])(\./)?gradlew?(\.bat)?([[:space:]"]|$)' \
     | cut -d / -f 2 | sort -u | grep -v -x -e setup -e local-trust | paste -s -d '|' -)"
   [ -n "$actions" ]
   echo "^(\\\$/actions/($actions)|gradle/actions/(dependency-submission|setup-gradle))(@|$)"
