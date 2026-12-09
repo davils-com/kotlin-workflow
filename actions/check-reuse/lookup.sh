@@ -10,7 +10,8 @@
 #   - no such run reports a failed check job of the commit in its latest attempt, and none of the
 #     check jobs of the run is still going,
 #   - it kept the artifact check-verdict-<fingerprint>, not expired, of a size a verdict has,
-#     created while a job "Record the verdict" of that run ran, which then succeeded,
+#     created while a job "Record the verdict" or "Record the verdict with the optional legs" of
+#     that run ran, which then succeeded,
 #   - the verdict in it names this fingerprint, commit, repository, kotlin-workflow, run, event
 #     and branch and says success,
 #   - it names every runner of this run, with the same name and labels and the same primary one,
@@ -18,6 +19,10 @@
 #     optional leg of the earlier run counts when its job of the optional check passed,
 #   - its reproducible build ran and the jobs API reports it as successful, when this run asks for
 #     one.
+#
+# A run that has not finished is waited for while its verdict misses a runner this run asks for
+# and its optional check has not been recorded yet: the verdict of the required runners comes
+# first, and the job of the optional legs replaces it once they ended.
 #
 # What it hands on is rebuilt from what was checked, never copied from the artifact.
 #
@@ -62,6 +67,9 @@ artifact_name="check-verdict-$fingerprint"
 largest_artifact=65536
 # The artifact service and the jobs API keep separate clocks.
 clock_slack=60
+# The jobs that record a verdict: the one of the required runners and the one that adds the
+# optional legs.
+recorder='(^| / )Record the verdict( with the optional legs)?$'
 
 if ! [[ "$fingerprint" =~ ^[0-9a-f]{64}$ ]]; then fail "the fingerprint '$fingerprint' is no SHA-256"; fi
 if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then fail "the commit '$sha' is no SHA-1"; fi
@@ -136,6 +144,18 @@ state() {
     '{state: $state, reason: $reason, verdict: $verdict}'
 }
 
+# growing <jobs> succeeds while the verdict of a run may still gain legs: an optional leg still
+# runs, or it ran and the job that names the optional legs has not succeeded or failed yet.
+growing() {
+  jq --exit-status '
+    [.[] | select(.name | test("(^| / )Optional check / "))] as $optional
+    | [.[] | select(.name | test("(^| / )Record the verdict with the optional legs$"))] as $recorder
+    | ($optional | length) > 0
+      and (any($optional[]; .status != "completed")
+           or ($recorder | length) == 0
+           or any($recorder[]; .status != "completed"))' <<<"$1" >/dev/null
+}
+
 # Judges one run. Prints {state: reused|pending|refused|failed, reason, verdict}.
 judge() {
   local run="$1" id status branch jobs artifacts ours problems verdict zip
@@ -165,8 +185,8 @@ judge() {
 
   if [ "$(jq 'length' <<<"$ours")" = "0" ]; then
     if [ "$status" != "completed" ] \
-       && ! jq --exit-status 'any(.[]; .name | test("(^| / )Record the verdict$"))
-                              and all(.[] | select(.name | test("(^| / )Record the verdict$")); .status == "completed")' \
+       && ! jq --exit-status --arg recorder "$recorder" \
+              'any(.[]; .name | test($recorder)) and all(.[] | select(.name | test($recorder)); .status == "completed")' \
             <<<"$jobs" >/dev/null; then
       state pending "its verdict is not recorded yet"
     elif jq --exit-status 'any(.[]; .name | startswith("check-verdict-"))' <<<"$artifacts" >/dev/null; then
@@ -184,7 +204,7 @@ judge() {
 
   # The artifact has to come from a job that records verdicts and has to have been created while
   # that job ran: an artifact that another job of the run uploaded or replaced is no verdict.
-  problems="$(jq --null-input --raw-output --argjson artifact "$ours" --argjson jobs "$jobs" \
+  problems="$(jq --null-input --raw-output --argjson artifact "$ours" --argjson jobs "$jobs" --arg recorder "$recorder" \
     --arg id "$id" --arg sha "$sha" --argjson largest "$largest_artifact" --argjson slack "$clock_slack" '
     def time: if type == "string" then sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601 else null end;
     ($artifact.created_at | time) as $created
@@ -194,13 +214,20 @@ judge() {
        if ($artifact.size_in_bytes | type) != "number" or $artifact.size_in_bytes > $largest
        then "the verdict has no size a verdict has" else empty end,
        if $created == null then "the verdict has no time"
-       elif any($jobs[]; (.name | test("(^| / )Record the verdict$")) and .status == "completed"
+       elif any($jobs[]; (.name | test($recorder)) and .status == "completed"
                          and .conclusion == "success"
                          and (.started | time) != null and (.completed | time) != null
                          and ($created >= (.started | time) - $slack) and ($created <= (.completed | time) + $slack)) | not
        then "no successful job that records verdicts wrote it" else empty end]
     | join("; ")')"
   if [ -n "$problems" ]; then
+    # The job that adds the optional legs may have replaced the verdict and not ended yet.
+    if [ "$problems" = "no successful job that records verdicts wrote it" ] && [ "$status" != "completed" ] \
+       && jq --exit-status --arg recorder "$recorder" 'any(.[]; (.name | test($recorder)) and .status != "completed")' \
+            <<<"$jobs" >/dev/null; then
+      state pending "its verdict is being recorded"
+      return
+    fi
     state refused "$problems"
     return
   fi
@@ -245,7 +272,7 @@ judge() {
        if $requirement.reproducible
           and ($verdict.reproducible != true or (succeeded("(^| / )Check / Reproducible build$"; null) | not))
        then "it did not build reproducibly" else empty end]
-    | if length > 0 then {state: "refused", reason: join("; ")}
+    | if length > 0 then {state: "refused", reason: join("; "), missing: all(.[]; startswith("it did not check on "))}
       else {state: "reused", reason: "",
             verdict: {schema: "kotlin-workflow/check-verdict/1", result: "success",
                       fingerprint: $fingerprint, commit: $sha, repository: $repository,
@@ -253,7 +280,15 @@ judge() {
                       "run-id": $run.id, "run-attempt": $run.attempt, "run-url": $run.url,
                       event: "push", ref: "refs/heads/\($branch)",
                       legs: ($requirement.legs | map({name, "runs-on", primary, result: "success"})),
-                      reproducible: $requirement.reproducible}} end'
+                      reproducible: $requirement.reproducible}} end' \
+  | if [ "$status" != "completed" ] && growing "$jobs"; then
+      # A verdict that only misses runners may still get them from the job of the optional legs.
+      jq --compact-output 'if .state == "refused" and .missing == true
+                           then {state: "pending", reason: "its verdict does not name every runner yet: \(.reason)"}
+                           else del(.missing) end'
+    else
+      jq --compact-output 'del(.missing)'
+    fi
 }
 
 reasons_of() {

@@ -148,11 +148,31 @@ gate() {
   [ "$(yq '.jobs.check.continue-on-error' "$repository_root/.github/workflows/check.yml")" = '${{ inputs.optional }}' ]
 }
 
-@test "nothing that publishes waits for the optional check, and the verdict does" {
+@test "neither publishing nor the verdict waits for the optional check, the verdict of its legs does" {
   [ "$(yq '.jobs.snapshot.needs | contains(["optional-check"])' "$workflow")" = "false" ]
   [ "$(yq '.jobs.release.needs | contains(["optional-check"])' "$workflow")" = "false" ]
-  [ "$(yq '.jobs.verdict.needs | contains(["optional-check"])' "$workflow")" = "true" ]
-  [ "$(runs verdict "$(context success skipped '' skipped skipped false | jq --compact-output '.results["optional-check"] = "failure"')")" = "true" ]
+  [ "$(yq '.jobs.verdict.needs | contains(["optional-check"])' "$workflow")" = "false" ]
+  [ "$(yq '.jobs.verdict.steps[0].with.matrix' "$workflow")" = '${{ needs.plan.outputs.required-matrix }}' ]
+  [ "$(yq '.jobs."optional-verdict".needs | contains(["optional-check", "verdict"])' "$workflow")" = "true" ]
+  [ "$(yq '.jobs."optional-verdict".steps[0].with.matrix' "$workflow")" = '${{ needs.plan.outputs.matrix }}' ]
+}
+
+@test "the verdict of the optional legs follows a recorded verdict of a push, whatever the optional check did" {
+  push="$(context success skipped '' success skipped false \
+    | jq --compact-output '.outputs.plan["optional-matrix"] = "[{\"name\":\"macos-latest\"}]"
+                           | .outputs.plan.config = ({run: {event: "push-main"}} | tojson)')"
+  [ "$(runs optional-verdict "$push")" = "true" ]
+  [ "$(runs optional-verdict "$(jq --compact-output '.results["optional-check"] = "failure"' <<<"$push")")" = "true" ]
+  [ "$(runs optional-verdict "$(jq --compact-output '.results.verdict = "skipped"' <<<"$push")")" = "false" ]
+  [ "$(runs optional-verdict "$(jq --compact-output '.outputs.plan["optional-matrix"] = "[]"' <<<"$push")")" = "false" ]
+  [ "$(runs optional-verdict "$(jq --compact-output '.outputs.plan.config = ({run: {event: "tag"}} | tojson)' <<<"$push")")" = "false" ]
+}
+
+@test "a verdict of the optional legs that failed leaves the pipeline green with a warning" {
+  gate '{"plan": {"result": "success"}, "check": {"result": "success"}, "optional-check": {"result": "success"}, "verdict": {"result": "success"}, "optional-verdict": {"result": "failure"}}' \
+    '{"check": true}'
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"The verdict with the optional legs was not recorded"* ]]
 }
 
 @test "a red optional check leaves the pipeline green with a warning" {

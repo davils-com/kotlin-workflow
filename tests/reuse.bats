@@ -115,7 +115,7 @@ with zipfile.ZipFile(sys.argv[1], "w") as archive:
     for path in sys.argv[2:]:
         archive.write(path, arcname=path.rsplit("/", 1)[-1])' \
     "$directory/verdict.zip" "$directory/verdict.json" "$@"
-  gh_answer "repos/$repo/actions/artifacts/50$run/zip" <"$directory/verdict.zip"
+  gh_answer "repos/$repo/actions/artifacts/50$run/zip" "${CALL:-}" <"$directory/verdict.zip"
 }
 
 no_artifacts() {
@@ -557,6 +557,58 @@ optional_verdict() {
   reuse
   [ "$(output_value reused)" = "false" ]
   [[ "$(output_value reason)" == *"no successful check on macos-latest"* ]]
+}
+
+@test "a tag waits for the optional legs of a run that still checks on them, and takes them" {
+  require ubuntu-latest macos-latest
+  CALL=1 runs '{"id": 1000, "branch": "main", "status": "in_progress"}'
+  CALL=1 jobs 1000 "Check / Check (ubuntu-latest)=success" "Optional check / Check (macos-latest)=-"
+  CALL=1 verdict 1000 '.ref = "refs/heads/main"'
+  runs '{"id": 1000, "branch": "main"}'
+  jobs 1000 "Check / Check (ubuntu-latest)=success" "Optional check / Check (macos-latest)=success" \
+    "Record the verdict with the optional legs=success"
+  verdict 1000 '.ref = "refs/heads/main" | .legs += [{name: "macos-latest", "runs-on": "macos-latest", primary: false, result: "success"}]'
+  KW_WAIT_SECONDS=5 KW_POLL_SECONDS=1 reuse
+  [ "$(output_value reused)" = "true" ]
+  [ "$(gh_calls "repos/$repo/actions/workflows/7/runs")" = "2" ]
+}
+
+@test "a tag that needs only the required runners takes the verdict while the optional legs run" {
+  require ubuntu-latest windows-latest
+  runs '{"id": 1000, "branch": "main", "status": "in_progress"}'
+  jobs 1000 "Check / Check (ubuntu-latest)=success" "Check / Check (windows-latest)=success" \
+    "Optional check / Check (macos-latest)=-"
+  verdict 1000 '.ref = "refs/heads/main" | .legs += [{name: "windows-latest", "runs-on": "windows-latest", primary: false, result: "success"}]'
+  reuse
+  [ "$(output_value reused)" = "true" ]
+  [ "$(gh_calls "repos/$repo/actions/workflows/7/runs")" = "1" ]
+}
+
+@test "a verdict that misses a runner is not waited for once the optional legs are recorded" {
+  require ubuntu-latest macos-latest
+  runs '{"id": 1000, "branch": "main", "status": "in_progress"}'
+  jobs 1000 "Check / Check (ubuntu-latest)=success" "Optional check / Check (macos-latest)=failure" \
+    "Record the verdict with the optional legs=success" "Snapshot / Publish the snapshot=-"
+  verdict 1000 '.ref = "refs/heads/main"'
+  KW_WAIT_SECONDS=5 KW_POLL_SECONDS=1 reuse
+  [ "$(output_value reused)" = "false" ]
+  [[ "$(output_value reason)" == *"did not check on macos-latest"* ]]
+  [ "$(gh_calls "repos/$repo/actions/workflows/7/runs")" = "1" ]
+}
+
+@test "a verdict that the job of the optional legs replaces while it runs is waited for" {
+  require ubuntu-latest macos-latest
+  CALL=1 runs '{"id": 1000, "branch": "main", "status": "in_progress"}'
+  CALL=1 jobs 1000 "Check / Check (ubuntu-latest)=success" "Optional check / Check (macos-latest)=success" \
+    "Record the verdict with the optional legs=-"
+  CALL=1 CREATED=2026-12-05T10:20:00Z verdict 1000 '.ref = "refs/heads/main" | .legs += [{name: "macos-latest", "runs-on": "macos-latest", primary: false, result: "success"}]'
+  runs '{"id": 1000, "branch": "main"}'
+  jobs 1000 "Check / Check (ubuntu-latest)=success" "Optional check / Check (macos-latest)=success" \
+    "Record the verdict with the optional legs=success"
+  verdict 1000 '.ref = "refs/heads/main" | .legs += [{name: "macos-latest", "runs-on": "macos-latest", primary: false, result: "success"}]'
+  KW_WAIT_SECONDS=5 KW_POLL_SECONDS=1 reuse
+  [ "$(output_value reused)" = "true" ]
+  [ "$(gh_calls "repos/$repo/actions/workflows/7/runs")" = "2" ]
 }
 
 @test "check-verdict refuses to write a verdict without a fingerprint" {
