@@ -55,6 +55,11 @@ on:
       SIGNING_PASSWORD:
         description: The password of the signing key.
         required: false
+      GRADLE_ENCRYPTION_KEY:
+        description: >-
+          A key of setup-gradle that encrypts the configuration cache, so that a push builds on the
+          one of the push before it. Only pushes use it, never a pull request.
+        required: false
     outputs:
       version:
         description: The version a tag released, empty for every other event.
@@ -158,6 +163,9 @@ jobs:
     with:
       plan: ${{ needs.plan.outputs.config }}
       matrix: ${{ needs.plan.outputs.matrix }}
+    # Only a push hands the key on: the code of a pull request never meets it.
+    secrets:
+      GRADLE_ENCRYPTION_KEY: ${{ startsWith(fromJSON(needs.plan.outputs.config).run.event, 'push-') && secrets.GRADLE_ENCRYPTION_KEY || '' }}
 
   # A job that waits for a runner never times out on its own. This one cancels the run when a leg
   # of the check waits longer than timeout.queue, such as a macOS leg the account has no free
@@ -270,6 +278,9 @@ jobs:
     with:
       plan: ${{ needs.plan.outputs.config }}
       part: stage
+    # Only a push hands the key on: the code of a pull request never meets it.
+    secrets:
+      GRADLE_ENCRYPTION_KEY: ${{ startsWith(fromJSON(needs.plan.outputs.config).run.event, 'push-') && secrets.GRADLE_ENCRYPTION_KEY || '' }}
 
   # Publishing needs a green check: the check of this run, or the verdict of an earlier run of the
   # same commit that reuse found. A check that did not run is no check.

@@ -146,7 +146,7 @@ stage_context() {
 @test "the snapshot is built beside the check, before the check has a result" {
   [ "$(runs snapshot-stage "$(stage_context true skipped '')")" = "true" ]
   [ "$(yq '.jobs."snapshot-stage".needs | contains(["check"])' "$workflow")" = "false" ]
-  [ "$(yq '.jobs."snapshot-stage".secrets' "$workflow")" = "null" ]
+  [ "$(yq '.jobs."snapshot-stage".secrets | keys | join(",")' "$workflow")" = "GRADLE_ENCRYPTION_KEY" ]
 }
 
 @test "no snapshot is built when the plan holds none or the dependencies pushed a commit" {
@@ -159,5 +159,16 @@ stage_context() {
   KW_STAGE_RESULT=failure
   export KW_STAGE_RESULT
   [ "$(runs snapshot "$(context success skipped '' skipped skipped false snapshot)")" = "false" ]
+}
+
+@test "the key of the configuration cache reaches a build only on a push, and no other secret reaches the check" {
+  local line found=0
+  while IFS= read -r line; do
+    found=$((found + 1))
+    [[ "$line" == *"startsWith(fromJSON("*").run.event, 'push-') && secrets.GRADLE_ENCRYPTION_KEY || ''"* ]]
+  done < <(grep -h 'secrets.GRADLE_ENCRYPTION_KEY' "$repository_root"/.github/workflows/*.yml)
+  [ "$found" -eq 4 ]
+  [ "$(yq '.jobs.check.secrets | keys | join(",")' "$workflow")" = "GRADLE_ENCRYPTION_KEY" ]
+  [ "$(yq '.on.workflow_call.secrets | keys | join(",")' "$repository_root/.github/workflows/check.yml")" = "GRADLE_ENCRYPTION_KEY" ]
 }
 

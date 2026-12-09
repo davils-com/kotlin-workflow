@@ -5,7 +5,9 @@ name: Check
 # sends SARIF to code scanning and writes the summary. A further leg runs check.secondary-tasks,
 # by default the tests only its platform can run.
 #
-# This workflow declares no secret, so none can reach the code it builds.
+# The one secret it takes is GRADLE_ENCRYPTION_KEY, the key of the configuration cache, and only
+# on a push: no repository token or signing key can reach the code it builds, and the code of a
+# pull request meets no secret at all.
 #
 # The caller grants: contents: read, security-events: write, pull-requests: read.
 
@@ -28,6 +30,10 @@ on:
         description: Inline YAML merged over the project's configuration file.
         type: string
         default: ''
+    secrets:
+      GRADLE_ENCRYPTION_KEY:
+        description: The key of the configuration cache in the Gradle cache. Only a push uses it.
+        required: false
 
 permissions: {}
 
@@ -90,6 +96,7 @@ jobs:
         with:
           config: ${{ env.KW_CONFIG }}
           cache: ${{ matrix.cache-mode || fromJSON(env.KW_CONFIG).run.cache-mode }}
+          encryption-key: ${{ startsWith(fromJSON(env.KW_CONFIG).run.event, 'push-') && secrets.GRADLE_ENCRYPTION_KEY || '' }}
 
       # The first invocation runs the tasks of the leg: on the primary leg check.tasks and
       # check.primary-tasks, so that a coverage report costs no second test run, on a further leg

@@ -45,6 +45,9 @@ on:
       MAVEN_PASSWORD:
         description: The secret of the repository token. Only the upload needs it.
         required: false
+      GRADLE_ENCRYPTION_KEY:
+        description: The key of the configuration cache in the Gradle cache. Only the build of a push uses it.
+        required: false
 
 permissions: {}
 
@@ -110,12 +113,13 @@ jobs:
         with:
           persist-credentials: false
 
-      # This job holds no secret, so it reads the Gradle cache.
+      # This job holds no secret but the key of the configuration cache, so it reads the Gradle cache.
       - name: Set up
         uses: $/actions/setup
         with:
           config: ${{ env.KW_CONFIG }}
           cache: read-only
+          encryption-key: ${{ startsWith(fromJSON(env.KW_CONFIG).run.event, 'push-') && secrets.GRADLE_ENCRYPTION_KEY || '' }}
 
       - name: Mark the build as a snapshot
         if: ${{ fromJSON(env.KW_CONFIG).snapshot.kreate-snapshot }}
