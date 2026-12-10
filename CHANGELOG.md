@@ -5,6 +5,16 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 2.0.3 - 2026-12-10
+
+### Fixed
+
+- **Trivy installs again on Windows.** The runner image `windows-2025-vs2026` no longer ships
+  `unzip` with Git Bash since its version 20261207, and the install script of Trivy unpacks the
+  Windows release with it, so every Windows leg with Trivy failed in "Install Trivy". Where
+  `unzip` is missing, `actions/setup` now puts a stand-in on the path that hands the archive to
+  the tar of Windows, which reads zip archives.
+
 ## 2.0.2 - 2026-12-09
 
 ### Fixed

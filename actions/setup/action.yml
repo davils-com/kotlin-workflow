@@ -95,6 +95,16 @@ runs:
         KW_TOOLS: ${{ steps.tools.outputs.tools }}
       run: '"$KW_ACTION_PATH/install-tools.sh"'
 
+    # The install script of Trivy unpacks the Windows release with unzip, which newer Windows
+    # images lack.
+    - name: Provide unzip for Trivy
+      if: inputs.tools == 'true' && fromJSON(inputs.config).tools.trivy != '' && runner.os == 'Windows'
+      shell: bash
+      env:
+        KW_ACTION_PATH: ${{ github.action_path }}
+        KW_DIRECTORY: ${{ runner.temp }}/kotlin-workflow-unzip
+      run: '"$KW_ACTION_PATH/unzip-shim.sh"'
+
     - name: Install Trivy
       if: inputs.tools == 'true' && fromJSON(inputs.config).tools.trivy != ''
       uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1

@@ -348,3 +348,39 @@ SCRIPT
   grep -q "faster" "$GITHUB_STEP_SUMMARY"
   grep -q "### Benchmark" "$GITHUB_STEP_SUMMARY"
 }
+
+# bare_path <command>... prints a directory that holds only these commands.
+bare_path() {
+  local directory="$workspace/bare-bin" command
+  mkdir -p "$directory"
+  for command in "$@"; do ln -sf "$(command -v "$command")" "$directory/$command"; done
+  echo "$directory"
+}
+
+@test "Trivy gets an unzip on Windows that hands the archive to the tar of Windows" {
+  export GITHUB_PATH="$workspace/github-path"
+  printf '#!/usr/bin/env bash\necho "$*" >"%s/tar-args"\n' "$workspace" >"$workspace/windows-tar"
+  chmod +x "$workspace/windows-tar"
+  PATH="$(bare_path bash env mkdir chmod cat)" KW_TAR="$workspace/windows-tar" KW_DIRECTORY="$workspace/shim" \
+    run "$repository_root/actions/setup/unzip-shim.sh"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$GITHUB_PATH")" = "$workspace/shim" ]
+  (cd "$workspace" && "$workspace/shim/unzip" "trivy 0.76.2.zip")
+  [ "$(cat "$workspace/tar-args")" = "-xf trivy 0.76.2.zip" ]
+}
+
+@test "an unzip that is there is kept, and no unzip and no tar of Windows fails" {
+  export GITHUB_PATH="$workspace/github-path"
+  mkdir -p "$workspace/with-unzip"
+  printf '#!/usr/bin/env bash\n' >"$workspace/with-unzip/unzip"
+  chmod +x "$workspace/with-unzip/unzip"
+  PATH="$workspace/with-unzip:$(bare_path bash env)" KW_DIRECTORY="$workspace/shim" \
+    run "$repository_root/actions/setup/unzip-shim.sh"
+  [ "$status" -eq 0 ]
+  [ ! -e "$workspace/shim" ]
+  [ ! -s "$GITHUB_PATH" ]
+  PATH="$(bare_path bash env)" KW_TAR="$workspace/missing-tar" KW_DIRECTORY="$workspace/shim" \
+    run "$repository_root/actions/setup/unzip-shim.sh"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Neither unzip nor the tar of Windows"* ]]
+}

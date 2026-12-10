@@ -189,7 +189,8 @@ jobs:
 
   # cmd.exe cuts off a variable of 8191 characters or more, and the resolved configuration of a
   # real project is that long. Setting up Visual Studio has to leave such a variable as it is,
-  # and its clang-tidy has to be the one that reads its STL.
+  # and its clang-tidy has to be the one that reads its STL. Trivy is installed from the zip of its
+  # Windows release, which a runner without unzip has to unpack as well.
   # The plan runs on Linux, as in every workflow: it needs yq.
   long-variable-plan:
     name: Plan a configuration with a long variable
@@ -213,7 +214,7 @@ jobs:
           {
             echo "config<<KW_CONFIG_END"
             echo "working-directory: fixtures/library"
-            echo "tools: { msvc: true, clang-tidy: true, cmake: true, ninja: true }"
+            echo "tools: { msvc: true, clang-tidy: true, cmake: true, ninja: true, trivy: v0.76.2 }"
             echo "env: { KOTLIN_WORKFLOW_PADDING: $padding }"
             echo "KW_CONFIG_END"
           } >>"$GITHUB_OUTPUT"
@@ -260,6 +261,8 @@ jobs:
             echo "::error::KW_CONFIG did not survive the setup."
             exit 1
           fi
+          # Installed from the zip of its Windows release, which needs unzip or its stand-in.
+          trivy --version
           command -v cl.exe
 
       # clang-tidy reads the STL of Visual Studio, which refuses a Clang older than its own. The
