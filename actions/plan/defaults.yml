@@ -73,10 +73,15 @@ tools:
   # A Trivy version such as v0.76.2 installs it. Kreate provisions its own Trivy, so most
   # projects leave this empty.
   trivy: ""
+  # Packages of the package manager of the runner. `msys2` installs into the MSYS2 that the
+  # Windows images carry at C:\msys64, such as mingw-w64-x86_64-openssl for the MinGW import
+  # libraries a Kotlin/Native mingwX64 build links against, and puts C:\msys64\mingw64\bin on the
+  # PATH of the later steps, so that their DLLs are found when the tests run. Windows only.
   packages:
     apt: []
     brew: []
     choco: []
+    msys2: []
 
 branches:
   main: main
@@ -375,6 +380,7 @@ native:
       apt: []
       brew: []
       choco: []
+      msys2: []
   # The Gradle properties of the publishing build: the directory of the collected stages and the
   # platforms of `runners`, comma separated. An empty name passes nothing.
   stage-property: kreate.jni.stage

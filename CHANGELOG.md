@@ -5,6 +5,18 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 2.1.0 - 2026-12-15
+
+### Added
+
+- **MSYS2 packages on Windows.** `tools.packages.msys2` (and `native.tools.packages.msys2`) lists
+  packages that `actions/setup` installs into the MSYS2 at `C:\msys64` with
+  `pacman -S --noconfirm --needed`, such as `mingw-w64-x86_64-openssl` for the MinGW import
+  libraries a Kotlin/Native `mingwX64` build links against. Chocolatey has none of them. When a
+  package is listed, `C:\msys64\mingw64\bin` goes on the PATH of the later steps, so that a test
+  binary finds its DLLs. A Windows runner without MSYS2 fails the setup instead of skipping the
+  packages.
+
 ## 2.0.3 - 2026-12-10
 
 ### Fixed

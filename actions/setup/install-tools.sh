@@ -12,6 +12,7 @@
 #   RUNNER_OS     Linux, macOS or Windows
 #   RUNNER_ARCH   X64 or ARM64
 #   VCINSTALLDIR  set by the developer environment of Visual Studio
+#   KW_MSYS2      the root of MSYS2, /c/msys64 where it is not set
 #   GITHUB_PATH   where a directory added to the PATH is handed to the later steps
 
 set -euo pipefail
@@ -93,6 +94,18 @@ case "${RUNNER_OS:-}" in
     if missing clang-tidy && [ ! -x "$llvm/clang-tidy.exe" ]; then wanted+=(llvm); fi
     install choco install --yes --no-progress
     if missing clang-tidy; then add_path "$llvm"; fi
+    # MSYS2 is not on the PATH of the runner, and its pacman runs the hooks of the packages with
+    # the tools of MSYS2, not with those of Git Bash.
+    msys2="${KW_MSYS2:-/c/msys64}"
+    if [ -n "$(packages_of msys2)" ] && [ ! -x "$msys2/usr/bin/pacman.exe" ]; then
+      echo "::error::tools.packages.msys2 needs MSYS2 in $msys2, which this runner does not have."
+      exit 1
+    fi
+    pacman() { PATH="$msys2/usr/bin:$PATH" "$msys2/usr/bin/pacman.exe" "$@"; }
+    wanted=()
+    manager=msys2
+    install pacman -S --noconfirm --needed
+    if [ "${#wanted[@]}" -gt 0 ]; then add_path "$msys2/mingw64/bin"; fi
     ;;
   *)
     echo "::error::The runner operating system '${RUNNER_OS:-}' is not supported."
