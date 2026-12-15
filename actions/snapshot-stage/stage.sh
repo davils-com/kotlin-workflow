@@ -77,7 +77,9 @@ for task in "${tasks[@]}"; do
     *) listings+=("kotlinWorkflowPublications") ;;
   esac
 done
-mapfile -t listings < <(printf '%s\n' "${listings[@]}" | awk '!seen[$0]++')
+unique=()
+while IFS= read -r entry; do unique+=("$entry"); done < <(printf '%s\n' "${listings[@]}" | awk '!seen[$0]++')
+listings=("${unique[@]}")
 listing="$(mktemp)"
 trap 'rm -f "$listing"' EXIT
 if ! ./gradlew "${listings[@]}" --init-script "$here/../publications/list-publications.init.gradle.kts" \

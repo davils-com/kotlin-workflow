@@ -59,6 +59,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: scripts/check-pins.sh
 
+      - name: Check that the scripts run on the bash of macOS
+        if: ${{ !cancelled() }}
+        run: scripts/check-portability.sh
+
       - name: Test the scripts
         if: ${{ !cancelled() }}
         run: bats tests
