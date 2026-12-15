@@ -172,6 +172,27 @@ stage() {
   [ "$(jq --raw-output '.trivy' <<<"$tools")" = "" ]
 }
 
+@test "the plan takes MSYS2 packages in tools and native.tools, and only as a list" {
+  push_to develop
+  export KW_CONFIG='{ tools: { packages: { msys2: [mingw-w64-x86_64-openssl] } }, native: { tools: { packages: { msys2: [mingw-w64-x86_64-zlib] } } } }'
+  plan
+  [ "$status" -eq 0 ]
+  [ "$(config '.tools.packages.msys2 | join(",")')" = "mingw-w64-x86_64-openssl" ]
+  [ "$(config '.native.tools.packages.msys2 | join(",")')" = "mingw-w64-x86_64-zlib" ]
+  : >"$GITHUB_OUTPUT"
+  export KW_CONFIG='tools: { packages: { msys2: mingw-w64-x86_64-openssl } }'
+  plan
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"tools.packages.msys2: expected array, got string"* ]]
+}
+
+@test "a native runner installs the MSYS2 packages of tools and native.tools" {
+  config="$(native_config | jq --compact-output '.tools.packages.msys2 = ["mingw-w64-x86_64-openssl"] | .native.tools.packages.msys2 = ["mingw-w64-x86_64-zlib"]')"
+  KW_CONFIG="$config" KW_TOOLS=native run "$repository_root/actions/setup/tools.sh"
+  [ "$status" -eq 0 ]
+  [ "$(output_value tools | jq --raw-output '.packages.msys2 | join(",")')" = "mingw-w64-x86_64-openssl,mingw-w64-x86_64-zlib" ]
+}
+
 @test "another choice of tools is refused" {
   KW_CONFIG="$(default_config)" KW_TOOLS=all run "$repository_root/actions/setup/tools.sh"
   [ "$status" -eq 1 ]
@@ -238,6 +259,49 @@ SCRIPT
   grep -q 'brew install llvm' "$workspace/fake/installed"
   [ "$(cat "$GITHUB_PATH")" = "$workspace/fake/llvm/bin" ]
   [[ "$output" == *"LLVM"* ]]
+}
+
+# An MSYS2 without MinGW packages, as the Windows images carry it, whose pacman records what it
+# was asked to install and which pacman the PATH of its hooks finds first.
+msys2() {
+  isolated_path
+  mkdir -p "$workspace/msys64/usr/bin"
+  cat >"$workspace/msys64/usr/bin/pacman.exe" <<'SCRIPT'
+#!/usr/bin/env bash
+echo "pacman $*" >>"$(dirname "$0")/installed"
+echo "hooks ${PATH%%:*}" >>"$(dirname "$0")/installed"
+SCRIPT
+  chmod +x "$workspace/msys64/usr/bin/pacman.exe"
+}
+
+@test "Windows installs the MSYS2 packages with pacman and puts MinGW on the PATH of later steps" {
+  msys2
+  run env PATH="$isolated" RUNNER_OS=Windows KW_MSYS2="$workspace/msys64" \
+    KW_TOOLS='{"cmake":false,"ninja":false,"clang-tidy":false,"msvc":false,"cargo":false,"packages":{"choco":[],"msys2":["mingw-w64-x86_64-openssl","mingw-w64-x86_64-zlib"]}}' \
+    "$repository_root/actions/setup/install-tools.sh"
+  [ "$status" -eq 0 ]
+  grep -qx 'pacman -S --noconfirm --needed mingw-w64-x86_64-openssl mingw-w64-x86_64-zlib' "$workspace/msys64/usr/bin/installed"
+  grep -qx "hooks $workspace/msys64/usr/bin" "$workspace/msys64/usr/bin/installed"
+  [ "$(cat "$GITHUB_PATH")" = "$workspace/msys64/mingw64/bin" ]
+}
+
+@test "Windows leaves MSYS2 alone when it is asked for no packages" {
+  msys2
+  run env PATH="$isolated" RUNNER_OS=Windows KW_MSYS2="$workspace/msys64" KW_TOOLS="$(default_config | jq --compact-output '.tools')" \
+    "$repository_root/actions/setup/install-tools.sh"
+  [ "$status" -eq 0 ]
+  [ ! -e "$workspace/msys64/usr/bin/installed" ]
+  [ ! -s "$GITHUB_PATH" ]
+}
+
+@test "MSYS2 packages on a runner without MSYS2 fail the job" {
+  isolated_path
+  run env PATH="$isolated" RUNNER_OS=Windows KW_MSYS2="$workspace/msys64" \
+    KW_TOOLS='{"cmake":false,"ninja":false,"clang-tidy":false,"msvc":false,"cargo":false,"packages":{"msys2":["mingw-w64-x86_64-openssl"]}}' \
+    "$repository_root/actions/setup/install-tools.sh"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"::error::tools.packages.msys2 needs MSYS2 in $workspace/msys64"* ]]
+  [ ! -s "$GITHUB_PATH" ]
 }
 
 # A Visual Studio with its LLVM for both architectures, and a clang-tidy of LLVM 20 elsewhere.
