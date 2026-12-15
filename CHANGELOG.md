@@ -5,6 +5,17 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Fixed
+
+- **A snapshot publishes from macOS.** `actions/snapshot-stage` deduplicated the publication
+  listings with `mapfile`, a builtin of bash 4 that the bash 3.2 of macOS runners lacks, so a
+  library that sets `publish.runs-on: macos-latest`, as a Kotlin/Native library with a cinterop
+  for macOS must, failed in "Stage the snapshot" with `mapfile: command not found`. It reads the
+  listings line by line now. `scripts/check-portability.sh` refuses the builtins and expansions
+  of bash 4 and 5 in every script of the repository, and the lint runs it.
+
 ## 2.1.0 - 2026-12-15
 
 ### Added
