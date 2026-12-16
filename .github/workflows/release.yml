@@ -8,7 +8,8 @@ name: Release
 #   publish         builds without secrets, uploads signed, attests provenance, SBOM and the check;
 #                   a staged upload goes file by file and resumes a release that broke off
 #   smoke           downloads the release as a consumer and verifies the attestations
-#   github-release  creates the GitHub release, which names the run that verified the commit
+#   github-release  after a passed smoke, creates the GitHub release, which names the run that
+#                   verified the commit
 #
 # A dry run rehearses everything up to the upload and changes nothing.
 #
@@ -352,7 +353,7 @@ jobs:
       ${{ !cancelled() && needs.plan.result != 'failure' && needs.publish.result == 'success'
       && !fromJSON(inputs.plan || needs.plan.outputs.config).release.dry-run && fromJSON(inputs.plan || needs.plan.outputs.config).release.smoke.enabled }}
     runs-on: ${{ fromJSON(inputs.plan || needs.plan.outputs.config).runs-on }}
-    timeout-minutes: 20
+    timeout-minutes: ${{ fromJSON(inputs.plan || needs.plan.outputs.config).timeout.smoke }}
     permissions:
       contents: read
       attestations: read
@@ -374,37 +375,28 @@ jobs:
           directory: ${{ runner.temp }}/release
 
       # The file the repository serves has to be the file this workflow built and attested. The
-      # attestation is signed by the shared workflow, so that is the signer to ask for.
+      # attestation is signed by the shared workflow, so that is the signer to ask for. One
+      # attestation names every artifact of the run, so its bundles are downloaded once and every
+      # artifact is verified against them offline.
       - name: Verify the provenance of the served artifacts
         if: ${{ fromJSON(env.KW_CONFIG).release.attest.provenance }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          KW_DIRECTORY: ${{ runner.temp }}/release
-          KW_SIGNER: ${{ job.workflow_repository }}
-        run: |
-          found=0
-          for artifact in "$KW_DIRECTORY"/*.jar "$KW_DIRECTORY"/*.klib "$KW_DIRECTORY"/*.aar "$KW_DIRECTORY"/*.war; do
-            if [ ! -e "$artifact" ]; then continue; fi
-            gh attestation verify "$artifact" --repo "$GITHUB_REPOSITORY" --signer-repo "$KW_SIGNER"
-            found=$((found + 1))
-          done
-          echo "Verified $found artifact(s)."
+        uses: $/actions/verify-attestations
+        with:
+          directory: ${{ runner.temp }}/release
+          repository: ${{ github.repository }}
+          signer: ${{ job.workflow_repository }}
+          predicate-type: https://slsa.dev/provenance/v1
+          token: ${{ github.token }}
 
       - name: Verify the check attestation of the served artifacts
         if: ${{ inputs.verdict != '' && fromJSON(env.KW_CONFIG).release.attest.check }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          KW_DIRECTORY: ${{ runner.temp }}/release
-          KW_SIGNER: ${{ job.workflow_repository }}
-        run: |
-          found=0
-          for artifact in "$KW_DIRECTORY"/*.jar "$KW_DIRECTORY"/*.klib "$KW_DIRECTORY"/*.aar "$KW_DIRECTORY"/*.war; do
-            if [ ! -e "$artifact" ]; then continue; fi
-            gh attestation verify "$artifact" --repo "$GITHUB_REPOSITORY" --signer-repo "$KW_SIGNER" \
-              --predicate-type https://in-toto.io/attestation/test-result/v0.1
-            found=$((found + 1))
-          done
-          echo "Verified the check of $found artifact(s)."
+        uses: $/actions/verify-attestations
+        with:
+          directory: ${{ runner.temp }}/release
+          repository: ${{ github.repository }}
+          signer: ${{ job.workflow_repository }}
+          predicate-type: https://in-toto.io/attestation/test-result/v0.1
+          token: ${{ github.token }}
 
       - name: Set up
         if: ${{ fromJSON(env.KW_CONFIG).release.smoke.project-dir != '' }}
@@ -423,11 +415,14 @@ jobs:
           version: ${{ needs.gate.outputs.version }}
           repository-url: ${{ fromJSON(env.KW_CONFIG).publish.repository.releases-url }}
 
+  # Announced only once the consumer check passed, or when it was switched off: a release whose
+  # served files fail their verification, or whose check never finished, is not announced.
   github-release:
     name: GitHub release
-    needs: [plan, gate, publish]
+    needs: [plan, gate, publish, smoke]
     if: >-
       ${{ !cancelled() && needs.plan.result != 'failure' && needs.publish.result == 'success'
+      && (needs.smoke.result == 'success' || needs.smoke.result == 'skipped')
       && !fromJSON(inputs.plan || needs.plan.outputs.config).release.dry-run && fromJSON(inputs.plan || needs.plan.outputs.config).release.github-release.enabled
       && github.ref_type == 'tag' }}
     runs-on: ${{ fromJSON(inputs.plan || needs.plan.outputs.config).runs-on }}

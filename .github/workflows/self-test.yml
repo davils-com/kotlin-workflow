@@ -370,3 +370,82 @@ jobs:
             msvc: true
             ninja: true
             clang-tidy: true
+
+  # The consumer check of a release verifies every served artifact against real attestations,
+  # offline against the bundles it downloads once. Two files are attested in one call, as a release
+  # attests every artifact, and a third on its own, as an earlier run of an interrupted release
+  # may have attested it, so that its bundles have to join the pool. A file that was never attested,
+  # and a signer that did not sign, have to fail. Not on a pull request, whose run would leave
+  # attestations of code nobody merged.
+  attestations:
+    name: Verify attestations
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Make the artifacts
+        run: |
+          mkdir -p "$RUNNER_TEMP/release" "$RUNNER_TEMP/unattested"
+          for name in a-1.0.0.jar b-1.0.0.klib c-1.0.0.jar; do
+            echo "$GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT $name" >"$RUNNER_TEMP/release/$name"
+          done
+          echo "$GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT never attested" >"$RUNNER_TEMP/unattested/d-1.0.0.jar"
+
+      - name: Attest two artifacts in one attestation
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |-
+            ${{ runner.temp }}/release/a-1.0.0.jar
+            ${{ runner.temp }}/release/b-1.0.0.klib
+
+      - name: Attest the third artifact on its own
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/release/c-1.0.0.jar
+
+      - name: Verify the attested artifacts
+        uses: $/actions/verify-attestations
+        with:
+          directory: ${{ runner.temp }}/release
+          repository: ${{ github.repository }}
+          signer: ${{ github.repository }}
+          token: ${{ github.token }}
+
+      - name: Verify an artifact that was never attested
+        id: unattested
+        continue-on-error: true
+        uses: $/actions/verify-attestations
+        with:
+          directory: ${{ runner.temp }}/unattested
+          repository: ${{ github.repository }}
+          signer: ${{ github.repository }}
+          token: ${{ github.token }}
+
+      - name: Verify the attested artifacts against another signer
+        id: stranger
+        continue-on-error: true
+        uses: $/actions/verify-attestations
+        with:
+          directory: ${{ runner.temp }}/release
+          repository: ${{ github.repository }}
+          signer: octo-org/octo-repo
+          token: ${{ github.token }}
+
+      - name: Expect both to have failed
+        env:
+          KW_UNATTESTED: ${{ steps.unattested.outcome }}
+          KW_STRANGER: ${{ steps.stranger.outcome }}
+        run: |
+          if [ "$KW_UNATTESTED" != "failure" ] || [ "$KW_STRANGER" != "failure" ]; then
+            echo "::error::Expected both verifications to fail; the unattested one ended in $KW_UNATTESTED, the one of another signer in $KW_STRANGER."
+            exit 1
+          fi

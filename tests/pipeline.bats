@@ -148,6 +148,18 @@ gate() {
   [ "$(yq '.jobs.check.continue-on-error' "$repository_root/.github/workflows/check.yml")" = '${{ inputs.optional }}' ]
 }
 
+@test "the optional check starts after the snapshot build, whatever its result" {
+  local with
+  with="$(context skipped skipped '' skipped skipped false snapshot | jq --compact-output '.outputs.plan["optional-matrix"] = "[{\"name\":\"macos-latest\"}]"')"
+  [ "$(yq '.jobs."optional-check".needs | contains(["snapshot-stage"])' "$workflow")" = "true" ]
+  [ "$(yq '.jobs."snapshot-stage".needs | contains(["optional-check"])' "$workflow")" = "false" ]
+  [ "$(yq '.jobs.check.needs | contains(["snapshot-stage"])' "$workflow")" = "false" ]
+  local result
+  for result in success failure cancelled skipped; do
+    [ "$(runs optional-check "$(jq --compact-output --arg r "$result" '.results["snapshot-stage"] = $r' <<<"$with")")" = "true" ]
+  done
+}
+
 @test "neither publishing nor the verdict waits for the optional check, the verdict of its legs does" {
   [ "$(yq '.jobs.snapshot.needs | contains(["optional-check"])' "$workflow")" = "false" ]
   [ "$(yq '.jobs.release.needs | contains(["optional-check"])' "$workflow")" = "false" ]

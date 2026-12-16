@@ -43,11 +43,16 @@ timeout:
   # a runner never times out on its own, and the account may run only a few macOS jobs at a time;
   # past this the run is cancelled and names the runner it waited for. 0 waits without a limit. An
   # optional leg is not watched: GitHub gives up on a hosted runner it cannot find after about
-  # 15 minutes, and the leg then counts as not passed.
+  # 15 minutes, and the leg then counts as not passed. The optional legs start only once the
+  # snapshot build of the run ended, so that they do not take the runner it waits for.
   queue: 30
   security: 30
   snapshot: 30
   release: 45
+  # The consumer check of a release: it downloads every published file, verifies the attestations
+  # of every artifact and builds release.smoke.project-dir. The GitHub release waits for it, and a
+  # check that runs out of time announces nothing.
+  smoke: 30
   native: 45
   benchmark: 45
 

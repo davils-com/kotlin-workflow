@@ -5,6 +5,36 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 2.2.0 - 2026-12-16
+
+### Added
+
+- **`timeout.smoke`** sets the timeout of the consumer check of a release, "Resolve the release
+  as a consumer", in minutes. It was fixed at 20 and is 30 by default now.
+
+### Changed
+
+- **The GitHub release waits for the consumer check.** It is created only when "Resolve the
+  release as a consumer" passed or `release.smoke.enabled` is false. Until now it ran beside the
+  check, so a release whose served files failed their verification was announced all the same.
+  A consumer check that runs out of time now announces nothing.
+- **The optional legs of the check start after the snapshot build.** The account runs only a few
+  macOS jobs at a time, and on a push to develop the optional macOS leg could take the runner
+  that a snapshot built on macOS (`publish.runs-on: macos-latest`) waited for, until GitHub gave
+  up on it after 15 minutes. Nothing waits for the optional legs, so they now queue behind it.
+
+### Fixed
+
+- **The consumer check of a large multiplatform release finishes.** It ran `gh attestation
+  verify` once per artifact and predicate type, one after the other, and downloaded the
+  publications one by one too: for the 103 artifacts of a release that took 7 minutes to
+  download and more than 6 minutes per predicate type, so the check ran out of its 20 minutes.
+  The new `actions/verify-attestations` downloads the bundles of the first artifact and the
+  trusted root of Sigstore once and verifies every artifact offline against them, adding the
+  bundles of an artifact that the pool does not name yet. Offline verification checks the same
+  signer, repository, predicate type and digest. `actions/download-release` downloads eight
+  publications at a time.
+
 ## 2.1.1 - 2026-12-15
 
 ### Fixed

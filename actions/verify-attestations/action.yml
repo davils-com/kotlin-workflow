@@ -1,0 +1,35 @@
+name: Verify attestations
+description: >-
+  Verifies that every artifact a release serves carries an attestation of one predicate type,
+  signed by the shared workflow for the repository that released it.
+
+inputs:
+  directory:
+    description: Where the downloaded artifacts are.
+    required: true
+  repository:
+    description: The repository the artifacts were built from, as owner/name.
+    required: true
+  signer:
+    description: The repository of the workflow that signed the attestations, as owner/name.
+    required: true
+  predicate-type:
+    description: The predicate type every artifact needs an attestation of.
+    default: https://slsa.dev/provenance/v1
+  token:
+    description: A token that may read the attestations of the repository.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Verify the attestations
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        KW_ACTION_PATH: ${{ github.action_path }}
+        KW_DIRECTORY: ${{ inputs.directory }}
+        KW_REPOSITORY: ${{ inputs.repository }}
+        KW_SIGNER: ${{ inputs.signer }}
+        KW_PREDICATE_TYPE: ${{ inputs.predicate-type }}
+      run: '"$KW_ACTION_PATH/verify.sh"'

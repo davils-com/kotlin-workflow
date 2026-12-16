@@ -9,7 +9,7 @@ name: Pipeline
 #                 the same commit with the same check; anything in doubt checks here
 #   check         builds and verifies, once per commit; snapshot and release wait for it
 #   optional-check  checks on the runners of optional-os, such as macOS on a push to develop or
-#                 main; nothing waits for it but optional-verdict
+#                 main, after the snapshot build; nothing waits for it but optional-verdict
 #   verdict       records a green check of the required runners, for a later run of the commit
 #                 and for the release
 #   optional-verdict  records the verdict again once the optional check ended, naming its legs
@@ -175,10 +175,12 @@ jobs:
 
   # The legs of optional-os, on their own so that the snapshot does not wait for them. A leg that
   # fails, or that GitHub found no runner for, does not fail the run. A release has none: whatever
-  # publishes a tag checks on every runner.
+  # publishes a tag checks on every runner. They start after the snapshot build, whatever its
+  # result: the account runs only a few macOS jobs at a time, and an optional macOS leg that took
+  # the runner left a snapshot built on macOS waiting until GitHub gave up on it.
   optional-check:
     name: Optional check
-    needs: [plan, dependencies, reuse]
+    needs: [plan, dependencies, reuse, snapshot-stage]
     if: >-
       ${{ !cancelled() && needs.plan.result == 'success'
           && needs.dependencies.result != 'failure' && needs.dependencies.outputs.pushed != 'true'
