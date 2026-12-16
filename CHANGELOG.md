@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   release as a consumer" passed or `release.smoke.enabled` is false. Until now it ran beside the
   check, so a release whose served files failed their verification was announced all the same.
   A consumer check that runs out of time now announces nothing.
+- **The optional legs of the check start after the snapshot build.** The account runs only a few
+  macOS jobs at a time, and on a push to develop the optional macOS leg could take the runner
+  that a snapshot built on macOS (`publish.runs-on: macos-latest`) waited for, until GitHub gave
+  up on it after 15 minutes. Nothing waits for the optional legs, so they now queue behind it.
 
 ### Fixed
 
